@@ -3,3 +3,4 @@ pub mod store;
 pub mod ollama;
 pub mod tools;
 pub mod skills;
+pub mod agent;
