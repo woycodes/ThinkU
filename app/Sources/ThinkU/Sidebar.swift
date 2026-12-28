@@ -10,22 +10,20 @@ struct Sidebar: View {
     @State private var collapsed: Set<String> = []
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(groups, id: \.name) { group in
-                    header(group.name)
-                    if !collapsed.contains(group.name) { branch(group.chats) }
-                }
-            }
-            .padding(.horizontal, 12)
-        }
-        .background(Theme.sidebar)
-        .safeAreaInset(edge: .top) {
+        VStack(spacing: 0) {
             row("Chat baru", icon: "plus.circle.fill") { state.command(.newChat) }
-        }
-        .safeAreaInset(edge: .bottom) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(groups, id: \.name) { group in
+                        header(group.name)
+                        if !collapsed.contains(group.name) { branch(group.chats) }
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
             row("Skill & Setelan", icon: "gearshape") { showSettings = true }
         }
+        .background(Theme.sidebar)
         .alert("Ganti nama chat", isPresented: present($renaming), presenting: renaming) { chat in
             TextField("Nama", text: $title)
             Button("Simpan") { state.command(.renameChat(chatId: chat.id, title: title)) }
