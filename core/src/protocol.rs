@@ -1,4 +1,4 @@
-use crate::store::Chat;
+use crate::store::{Chat, Stats};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -15,12 +15,35 @@ pub enum Command {
     Stop { chat_id: String },
     RenameChat { chat_id: String, title: String },
     SetWorkdir { chat_id: String, path: Option<String> },
-    Send { chat_id: String, text: String, model: String },
-    Retry { chat_id: String, model: String },
+    Send {
+        chat_id: String,
+        text: String,
+        model: String,
+        #[serde(default = "yes")]
+        think: bool,
+        #[serde(default = "thinku")]
+        engine: String,
+    },
+    Retry {
+        chat_id: String,
+        model: String,
+        #[serde(default = "yes")]
+        think: bool,
+        #[serde(default = "thinku")]
+        engine: String,
+    },
     PermissionReply { request_id: String, allow: bool },
     InstallSkill { path: String },
     SetSkillEnabled { name: String, enabled: bool },
     DeleteSkill { name: String },
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn thinku() -> String {
+    "thinku".into()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,6 +59,8 @@ pub enum Event {
     PermissionRequest { chat_id: String, request_id: String, name: String, detail: String },
     ToolEnd { chat_id: String, call_id: String, ok: bool, output: String },
     TurnDone { chat_id: String, reason: String },
+    Phase { chat_id: String, phase: String },
+    Stats { chat_id: String, stats: Stats },
     Error {
         #[serde(skip_serializing_if = "Option::is_none")]
         chat_id: Option<String>,

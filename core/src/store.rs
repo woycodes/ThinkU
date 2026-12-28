@@ -19,6 +19,9 @@ pub struct Chat {
     pub model: Option<String>,
     #[serde(default)]
     pub messages: Vec<Message>,
+    /// Session of the bundled Claude Code CLI, when that engine has been used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_session: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -32,11 +35,31 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<Stats>,
+    /// How long the model spent thinking before this message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Stats {
+    pub prompt_tokens: u64,
+    pub output_tokens: u64,
+    pub load_ms: u64,
+    pub prompt_ms: u64,
+    pub eval_ms: u64,
+    pub total_ms: u64,
+    pub num_ctx: u32,
 }
 
 impl Message {
     pub fn new(role: &str, content: impl Into<String>) -> Self {
         Message { role: role.into(), content: content.into(), ..Default::default() }
+    }
+    /// A copy without the fields that only the app cares about.
+    pub fn for_model(&self) -> Self {
+        Message { stats: None, thinking_ms: None, ..self.clone() }
     }
     pub fn user(content: impl Into<String>) -> Self {
         Self::new("user", content)
@@ -122,6 +145,7 @@ impl Store {
             workdir: None,
             model: None,
             messages: vec![],
+            claude_session: None,
         };
         self.save(&mut chat)?;
         Ok(chat)

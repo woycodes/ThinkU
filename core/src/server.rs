@@ -107,7 +107,7 @@ impl Server {
         result.is_ok()
     }
 
-    fn start_turn(&mut self, mut chat: Chat, model: String) {
+    fn start_turn(&mut self, mut chat: Chat, model: String, think: bool) {
         let cancel = CancellationToken::new();
         let ctx = Ctx {
             ollama: self.ollama.clone(),
@@ -116,6 +116,7 @@ impl Server {
             events: self.events.clone(),
             pending: self.pending.clone(),
             cancel: cancel.clone(),
+            think,
         };
         let settings = self.settings.clone();
         let id = chat.id.clone();
@@ -198,19 +199,19 @@ impl Server {
                     self.emit(Event::Chat { chat });
                 }
             }
-            Command::Send { chat_id, text, model } => {
+            Command::Send { chat_id, text, model, think, engine: _ } => {
                 if let Some(mut chat) = self.idle_chat(&chat_id) {
                     chat.messages.push(Message::user(text));
                     chat.model = Some(model.clone());
                     if self.save(&mut chat) {
                         self.chats();
-                        self.start_turn(chat, model);
+                        self.start_turn(chat, model, think);
                     }
                 }
             }
-            Command::Retry { chat_id, model } => {
+            Command::Retry { chat_id, model, think, engine: _ } => {
                 if let Some(chat) = self.idle_chat(&chat_id) {
-                    self.start_turn(chat, model);
+                    self.start_turn(chat, model, think);
                 }
             }
             Command::Stop { chat_id } => {

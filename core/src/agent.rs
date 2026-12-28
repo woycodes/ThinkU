@@ -6,6 +6,7 @@ use crate::tools;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -24,11 +25,12 @@ pub struct Ctx {
     pub events: UnboundedSender<Event>,
     pub pending: Pending,
     pub cancel: CancellationToken,
+    pub think: bool,
 }
 
 impl Ctx {
     pub fn new(ollama: Ollama, skills: Skills, store: Store, events: UnboundedSender<Event>) -> Self {
-        Ctx { ollama, skills, store, events, pending: Pending::default(), cancel: CancellationToken::new() }
+        Ctx { ollama, skills, store, events, pending: Pending::default(), cancel: CancellationToken::new(), think: true }
     }
 
     pub fn reply(&self, request_id: &str, allow: bool) {
@@ -37,7 +39,7 @@ impl Ctx {
         }
     }
 
-    fn emit(&self, event: Event) {
+    pub(crate) fn emit(&self, event: Event) {
         let _ = self.events.send(event);
     }
 
@@ -72,7 +74,7 @@ impl Ctx {
         }
         let mut messages = vec![Message::new("system", system)];
         messages.extend(chat.messages.iter().map(|m| {
-            let mut m = m.clone();
+            let mut m = m.for_model();
             let slash = m.content.strip_prefix('/').filter(|_| m.role == "user");
             if let Some(body) = slash.and_then(|rest| self.skills.body(rest.split_whitespace().next()?)) {
                 m.content = format!("{}\n\n<skill>\n{body}\n</skill>", m.content);
@@ -80,7 +82,7 @@ impl Ctx {
             m
         }));
         fit(&mut messages, model.num_ctx as usize);
-        ChatRequest::new(&model.name, messages, defs, model.supports_thinking, model.num_ctx)
+        ChatRequest::new(&model.name, messages, defs, model.supports_thinking && self.think, model.num_ctx)
     }
 
     /// Runs one tool call, asking the user first when needed. `Err` text goes back to the model.
@@ -177,6 +179,10 @@ pub async fn run_turn(ctx: &Ctx, chat: &mut Chat, model: &ModelInfo) {
     let mut steps = 0;
     loop {
         let request = ctx.request(chat, model, workdir.as_deref());
+        let loaded = ctx.ollama.loaded().await.is_ok_and(|l| l.iter().any(|m| m["name"] == model.name.as_str()));
+        let phase = if loaded { "prompt" } else { "loading_model" };
+        ctx.emit(Event::Phase { chat_id: id.clone(), phase: phase.into() });
+        let mut thought: Option<(Instant, Instant)> = None;
         let (mut content, mut thinking) = (String::new(), String::new());
         let result = tokio::select! {
             biased;
@@ -184,17 +190,29 @@ pub async fn run_turn(ctx: &Ctx, chat: &mut Chat, model: &ModelInfo) {
             r = ctx.ollama.chat(&request, |kind, text| {
                 match kind {
                     DeltaKind::Text => content.push_str(text),
-                    DeltaKind::Thinking => thinking.push_str(text),
+                    DeltaKind::Thinking => {
+                        thinking.push_str(text);
+                        let now = Instant::now();
+                        thought = Some((thought.map_or(now, |t| t.0), now));
+                    }
                 }
                 ctx.emit(Event::Delta { chat_id: id.clone(), kind, text: text.into() });
             }) => Some(r),
         };
+        let thinking_ms = thought.map(|(from, to)| (to - from).as_millis() as u64);
         let message = match result {
-            Some(Ok(m)) => m,
+            Some(Ok(mut m)) => {
+                m.thinking_ms = thinking_ms;
+                if let Some(stats) = m.stats.as_mut() {
+                    stats.num_ctx = model.num_ctx;
+                    ctx.emit(Event::Stats { chat_id: id.clone(), stats: stats.clone() });
+                }
+                m
+            }
             stopped_or_failed => {
                 if !content.is_empty() {
                     let thinking = Some(thinking).filter(|t| !t.is_empty());
-                    ctx.push(chat, Message { thinking, ..Message::new("assistant", content) });
+                    ctx.push(chat, Message { thinking, thinking_ms, ..Message::new("assistant", content) });
                 }
                 match stopped_or_failed {
                     Some(Err(e)) => ctx.fail(&id, e.code(), e.to_string()),

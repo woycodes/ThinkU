@@ -5,7 +5,7 @@ use thinku_core::store::{Message, Store};
 #[test]
 fn command_parses_send() {
     let c: Command = serde_json::from_str(r#"{"type":"send","chat_id":"a","text":"hi","model":"m"}"#).unwrap();
-    assert!(matches!(c, Command::Send { chat_id, text, model } if chat_id == "a" && text == "hi" && model == "m"));
+    assert!(matches!(c, Command::Send { chat_id, text, model, .. } if chat_id == "a" && text == "hi" && model == "m"));
 }
 
 #[test]

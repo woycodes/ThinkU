@@ -1,5 +1,5 @@
 use crate::protocol::{DeltaKind, ModelInfo};
-use crate::store::{Message, ToolCall};
+use crate::store::{Message, Stats, ToolCall};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -56,7 +56,6 @@ pub struct ChatRequest {
     pub messages: Vec<Message>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<Value>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub think: bool,
     pub options: Value,
     stream: bool,
@@ -177,8 +176,22 @@ impl Ollama {
         let mut msg = Message::new("assistant", "");
         let mut thinking = String::new();
         let mut done = false;
+        let mut stats = Stats::default();
         self.stream("/api/chat", req, |v| {
-            done |= v["done"].as_bool().unwrap_or(false);
+            if v["done"].as_bool().unwrap_or(false) {
+                done = true;
+                let n = |k: &str| v[k].as_u64().unwrap_or(0);
+                let ms = |k: &str| n(k) / 1_000_000;
+                stats = Stats {
+                    prompt_tokens: n("prompt_eval_count"),
+                    output_tokens: n("eval_count"),
+                    load_ms: ms("load_duration"),
+                    prompt_ms: ms("prompt_eval_duration"),
+                    eval_ms: ms("eval_duration"),
+                    total_ms: ms("total_duration"),
+                    num_ctx: 0,
+                };
+            }
             let chunk: ChunkMessage = serde_json::from_value(v["message"].clone()).unwrap_or_default();
             if !chunk.thinking.is_empty() {
                 on_delta(DeltaKind::Thinking, &chunk.thinking);
@@ -197,7 +210,16 @@ impl Ollama {
         if !thinking.is_empty() {
             msg.thinking = Some(thinking);
         }
+        msg.stats = Some(stats);
         Ok(msg)
+    }
+
+    /// Models currently in memory, as Ollama reports them.
+    pub async fn loaded(&self) -> Result<Vec<Value>, OllamaError> {
+        // Only informational, so it must never hold up a turn.
+        let res = self.http.get(self.url("/api/ps")).timeout(Duration::from_secs(3)).send().await?;
+        let body: Value = Self::check(res).await?.json().await?;
+        Ok(body["models"].as_array().cloned().unwrap_or_default())
     }
 
     pub async fn pull(&self, name: &str, mut on_progress: impl FnMut(&str, u64, u64)) -> Result<(), OllamaError> {

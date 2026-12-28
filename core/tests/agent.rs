@@ -115,8 +115,15 @@ async fn stalling_server() -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move {
-        let (mut sock, _) = l.accept().await.unwrap();
-        let _ = sock.read(&mut [0; 65536]).await;
+        let mut sock = loop {
+            let (mut sock, _) = l.accept().await.unwrap();
+            let mut head = [0; 65536];
+            let n = sock.read(&mut head).await.unwrap();
+            if !head[..n].starts_with(b"GET /api/ps") {
+                break sock;
+            }
+            let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        };
         let line = "{\"message\":{\"content\":\"sebagian\"},\"done\":false}\n";
         let head = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{line}\r\n", line.len());
         sock.write_all(head.as_bytes()).await.unwrap();
