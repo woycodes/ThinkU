@@ -16,5 +16,6 @@ enum Theme {
     static let bubble = dynamic(0xEDEEF2, 0x303238)
     static let border = dynamic(0xDFDFDC, 0x3A3C41)
     static let accent = dynamic(0x0F766E, 0x2DD4BF)
+    static let yellow = dynamic(0xE5A800, 0xFFCC1A)
     static let width: CGFloat = 760
 }

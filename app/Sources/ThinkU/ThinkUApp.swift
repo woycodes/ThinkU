@@ -20,6 +20,8 @@ final class Session {
                 : "Inti ThinkU tidak bisa dijalankan. Tutup lalu buka lagi aplikasinya.")
         }
         state.selectedModel = UserDefaults.standard.string(forKey: "model")
+        state.think = UserDefaults.standard.object(forKey: "think") as? Bool ?? true
+        state.engine = UserDefaults.standard.string(forKey: "engine") ?? "thinku"
         self.client = client
         self.state = state
         if client.launch() {
@@ -54,6 +56,8 @@ struct ThinkUApp: App {
                 .onChange(of: session.state.selectedModel) { _, model in
                     UserDefaults.standard.set(model, forKey: "model")
                 }
+                .onChange(of: session.state.think) { _, think in UserDefaults.standard.set(think, forKey: "think") }
+                .onChange(of: session.state.engine) { _, engine in UserDefaults.standard.set(engine, forKey: "engine") }
         }
         .defaultSize(width: 1100, height: 760)
         .commands {

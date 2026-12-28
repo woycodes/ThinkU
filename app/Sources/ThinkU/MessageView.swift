@@ -4,6 +4,7 @@ import ThinkUKit
 
 struct MessageView: View {
     let item: ChatItem
+    var live = false
 
     var body: some View {
         switch item.kind {
@@ -14,50 +15,16 @@ struct MessageView: View {
                     .padding(.horizontal, 14).padding(.vertical, 9)
                     .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 16))
             }
-        case .assistant(let text, let thinking):
-            VStack(alignment: .leading, spacing: 10) {
-                if !thinking.isEmpty { Thinking(text: thinking) }
+        case .trace(let trace):
+            ThoughtLine(trace: trace, live: live)
+        case .answer(let text, let stats):
+            VStack(alignment: .leading, spacing: 6) {
                 MarkdownText(source: text)
+                if let stats {
+                    Text(Format.footer(stats)).font(.caption).monospacedDigit().foregroundStyle(.tertiary)
+                }
             }
-        case .tool(_, let summary, let output, let ok):
-            ToolRow(summary: summary, output: output, ok: ok)
         }
-    }
-}
-
-private struct Thinking: View {
-    let text: String
-
-    var body: some View {
-        DisclosureGroup("Proses berpikir") {
-            Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .font(.callout)
-        .foregroundStyle(.secondary)
-    }
-}
-
-private struct ToolRow: View {
-    let summary: String
-    let output: String?
-    let ok: Bool
-
-    var body: some View {
-        DisclosureGroup {
-            ScrollView {
-                Text(output ?? "Sedang berjalan…").font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 200)
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: output == nil ? "circle.dotted" : ok ? "checkmark.circle" : "xmark.circle")
-                    .foregroundStyle(ok ? Theme.accent : .orange)
-                Text(summary).lineLimit(1).truncationMode(.middle)
-            }
-            .font(.callout)
-        }
-        .foregroundStyle(.secondary)
     }
 }
 

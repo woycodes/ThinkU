@@ -32,9 +32,9 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
 }
 
 @Test @MainActor func encodesSendWithSnakeCase() throws {
-    let data = CoreCommand.send(chatId: "a", text: "hi", model: "m").json()
-    let object = try JSONSerialization.jsonObject(with: data) as! [String: String]
-    #expect(object == ["type": "send", "chat_id": "a", "text": "hi", "model": "m"])
+    let data = CoreCommand.send(chatId: "a", text: "hi", model: "m", think: false, engine: "claude").json()
+    let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+    #expect(object["chat_id"] as? String == "a" && object["think"] as? Bool == false && object["engine"] as? String == "claude")
 }
 
 @Test @MainActor func deltasAppendToLastAssistantItem() throws {
@@ -43,7 +43,9 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
     s.apply(try event(#"{"type":"delta","chat_id":"a","kind":"thinking","text":"pikir"}"#))
     s.apply(try event(#"{"type":"delta","chat_id":"a","kind":"text","text":"Ha"}"#))
     s.apply(try event(#"{"type":"delta","chat_id":"a","kind":"text","text":"lo"}"#))
-    #expect(s.items.map(\.kind) == [.assistant(text: "Halo", thinking: "pikir")])
+    #expect(s.items.count == 2)
+    #expect(steps(s) == ["thinking:pikir"])
+    #expect(answers(s) == ["Halo"])
 }
 
 @Test @MainActor func deltaForOtherChatIgnored() throws {
@@ -68,12 +70,12 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
 
 @Test @MainActor func openChatRebuildsItemsFromMessages() throws {
     let s = state()
-    s.apply(try event(#"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"messages":[{"role":"user","content":"u"},{"role":"assistant","content":"","tool_calls":[{"function":{"name":"read_file","arguments":{"path":"x.rs"}}}]},{"role":"tool","content":"isi","tool_name":"read_file"},{"role":"assistant","content":"beres"}]}}"#))
-    #expect(s.items.map(\.kind) == [
-        .user("u"),
-        .tool(callId: "", summary: "read_file x.rs", output: "isi", ok: true),
-        .assistant(text: "beres", thinking: ""),
-    ])
+    s.apply(try event(#"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"messages":[{"role":"user","content":"u"},{"role":"assistant","content":"","thinking":"hm","thinking_ms":2500,"tool_calls":[{"function":{"name":"read_file","arguments":{"path":"x.rs"}}}]},{"role":"tool","content":"isi","tool_name":"read_file"},{"role":"assistant","content":"beres","stats":{"prompt_tokens":10,"output_tokens":4,"load_ms":0,"prompt_ms":1,"eval_ms":2000,"total_ms":3000,"num_ctx":4096}}]}}"#))
+    #expect(s.items.count == 3)
+    #expect(steps(s) == ["thinking:hm", "tool:isi"])
+    #expect(answers(s) == ["beres"])
+    #expect(s.lastStats?.outputTokens == 4 && s.lastStats?.tokensPerSecond == 2)
+    #expect(s.totalTokens.input == 10 && s.totalTokens.output == 4)
 }
 
 @Test @MainActor func sendAppendsUserItemAndBlocksWhileRunning() throws {
@@ -85,6 +87,7 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
     s.send(text: "dua")
     #expect(s.items.map(\.kind) == [.user("halo")] && s.isRunning)
     #expect(sent.commands.filter { $0.contains("\"send\"") }.count == 1)
+    #expect(sent.commands.last!.contains("\"think\":true") && sent.commands.last!.contains("\"engine\":\"thinku\""))
 }
 
 @Test @MainActor func busyErrorKeepsTurnAndPermission() throws {
@@ -122,4 +125,56 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
     time += 1
     s.reply(allow: true)
     #expect(sent.commands.count == 1 && s.pendingPermission == nil)
+}
+
+@MainActor func traces(_ s: AppState) -> [Trace] {
+    s.items.compactMap { if case .trace(let t) = $0.kind { t } else { nil } }
+}
+
+@MainActor func steps(_ s: AppState) -> [String] {
+    traces(s).flatMap(\.steps).map { "\($0.kind):\($0.detail)" }
+}
+
+@MainActor func answers(_ s: AppState) -> [String] {
+    s.items.compactMap { if case .answer(let text, _) = $0.kind { text } else { nil } }
+}
+
+@Test @MainActor func turnIsTimedStepByStep() throws {
+    let s = state()
+    var time = Date(timeIntervalSince1970: 100)
+    s.now = { time }
+    s.apply(try event(chatA))
+    s.apply(try event(#"{"type":"phase","chat_id":"a","phase":"loading_model"}"#))
+    time += 2
+    s.apply(try event(#"{"type":"delta","chat_id":"a","kind":"thinking","text":"x"}"#))
+    time += 3
+    s.apply(try event(#"{"type":"tool_start","chat_id":"a","call_id":"c","name":"run_command","summary":"Jalankan ls"}"#))
+    s.apply(try event(#"{"type":"permission_request","chat_id":"a","request_id":"r","name":"run_command","detail":"ls"}"#))
+    time += 4
+    s.reply(allow: true)
+    time += 1
+    s.apply(try event(#"{"type":"tool_end","chat_id":"a","call_id":"c","ok":false,"output":"gagal"}"#))
+    s.apply(try event(#"{"type":"turn_done","chat_id":"a","reason":"done"}"#))
+    let trace = try #require(traces(s).first)
+    #expect(trace.steps.map(\.kind) == [.loading, .thinking, .tool, .permission])
+    #expect(trace.steps.map(\.seconds) == [2, 3, 5, 4])
+    #expect(trace.steps[2].ok == false && trace.finished && trace.seconds == 10 && trace.toolCount == 1)
+}
+
+@Test @MainActor func statsSitUnderTheAnswer() throws {
+    let s = state()
+    s.apply(try event(chatA))
+    s.apply(try event(#"{"type":"delta","chat_id":"a","kind":"text","text":"hai"}"#))
+    s.apply(try event(#"{"type":"stats","chat_id":"a","stats":{"prompt_tokens":7,"output_tokens":3,"load_ms":0,"prompt_ms":0,"eval_ms":0,"total_ms":900,"num_ctx":100}}"#))
+    guard case .answer(_, let stats) = s.items.last?.kind else { Issue.record("no answer"); return }
+    #expect(stats?.promptTokens == 7 && stats?.tokensPerSecond == nil && s.lastStats?.contextUsed == 0.1)
+}
+
+@Test @MainActor func serverAndMemoryEventsAreKept() throws {
+    let s = state()
+    s.apply(try event(#"{"type":"server","status":"running","version":"1","log":"l","settings":{"port":11434,"expose":false,"models_dir":"/m","context_length":32768,"keep_alive":"5m","num_parallel":1,"max_loaded":1,"flash_attention":true,"kv_cache_type":"f16","auto_start":true}}"#))
+    s.apply(try event(#"{"type":"memory","models":[{"name":"m","size":10,"size_vram":8,"context_length":4096}]}"#))
+    #expect(s.server?.status == "running" && s.server?.settings.modelsDir == "/m" && s.loaded.first?.sizeVram == 8)
+    let data = CoreCommand.setServer(s.server!.settings).json()
+    #expect(String(data: data, encoding: .utf8)!.contains("\"num_parallel\":1"))
 }

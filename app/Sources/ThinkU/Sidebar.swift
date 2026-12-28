@@ -7,23 +7,18 @@ struct Sidebar: View {
     @State private var renaming: ChatSummary?
     @State private var deleting: ChatSummary?
     @State private var title = ""
+    @State private var collapsed: Set<String> = []
 
     var body: some View {
-        List(selection: selection) {
-            ForEach(groups, id: \.name) { group in
-                Section(group.name) {
-                    ForEach(group.chats) { chat in
-                        Text(chat.title).lineLimit(1).tag(chat.id)
-                            .contextMenu {
-                                Button("Ganti nama…") { title = chat.title; renaming = chat }
-                                    .disabled(state.isRunning(chat.id))
-                                Button("Hapus…", role: .destructive) { deleting = chat }
-                            }
-                    }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(groups, id: \.name) { group in
+                    header(group.name)
+                    if !collapsed.contains(group.name) { branch(group.chats) }
                 }
             }
+            .padding(.horizontal, 12)
         }
-        .scrollContentBackground(.hidden)
         .background(Theme.sidebar)
         .safeAreaInset(edge: .top) {
             row("Chat baru", icon: "plus.circle.fill") { state.command(.newChat) }
@@ -43,10 +38,53 @@ struct Sidebar: View {
         }
     }
 
-    private var selection: Binding<String?> {
-        Binding(get: { state.currentChat?.id }, set: { id in
-            if let id, id != state.currentChat?.id { state.command(.openChat(chatId: id)) }
-        })
+    private func header(_ name: String) -> some View {
+        Button {
+            withAnimation(.snappy) { collapsed.formSymmetricDifference([name]) }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right").font(.caption2)
+                    .rotationEffect(.degrees(collapsed.contains(name) ? 0 : 90))
+                Text(name).font(.caption).fontWeight(.semibold)
+                Spacer()
+            }
+            .foregroundStyle(.secondary)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Chats of one group hanging off a trunk; the path to the open chat is lit.
+    private func branch(_ chats: [ChatSummary]) -> some View {
+        let selected = chats.firstIndex { $0.id == state.currentChat?.id }
+        return ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
+            Button {
+                if chat.id != state.currentChat?.id { state.command(.openChat(chatId: chat.id)) }
+            } label: {
+                HStack(spacing: 0) {
+                    BranchLines(last: index == chats.count - 1,
+                                trunk: selected.map { index < $0 } ?? false,
+                                elbow: index == selected)
+                        .frame(width: 22)
+                    HStack {
+                        Text(chat.title).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if state.isRunning(chat.id) { ProgressView().controlSize(.mini) }
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .background(index == selected ? Theme.bubble : .clear, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .frame(height: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button("Ganti nama…") { title = chat.title; renaming = chat }
+                    .disabled(state.isRunning(chat.id))
+                Button("Hapus…", role: .destructive) { deleting = chat }
+            }
+        }
     }
 
     private var groups: [(name: String, chats: [ChatSummary])] {
@@ -73,5 +111,34 @@ struct Sidebar: View {
 
     private func present<T>(_ value: Binding<T?>) -> Binding<Bool> {
         Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
+    }
+}
+
+private struct BranchLines: View {
+    let last, trunk, elbow: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            let x: CGFloat = 8, middle = size.height / 2, radius: CGFloat = 7
+            var turn = Path()
+            turn.move(to: CGPoint(x: x, y: 0))
+            turn.addLine(to: CGPoint(x: x, y: middle - radius))
+            turn.addQuadCurve(to: CGPoint(x: x + radius, y: middle), control: CGPoint(x: x, y: middle))
+            turn.addLine(to: CGPoint(x: size.width - 2, y: middle))
+            var rest = Path()
+            rest.move(to: CGPoint(x: x, y: middle - radius))
+            rest.addLine(to: CGPoint(x: x, y: size.height))
+            let lit = GraphicsContext.Shading.color(Theme.yellow)
+            let dim = GraphicsContext.Shading.color(Theme.border)
+            if !last { context.stroke(rest, with: trunk ? lit : dim, lineWidth: 1.5) }
+            context.stroke(turn, with: elbow ? lit : dim, lineWidth: 1.5)
+            if trunk {
+                // The lit path passes through on its way to a chat further down.
+                var through = Path()
+                through.move(to: CGPoint(x: x, y: 0))
+                through.addLine(to: CGPoint(x: x, y: size.height))
+                context.stroke(through, with: lit, lineWidth: 1.5)
+            }
+        }
     }
 }

@@ -7,8 +7,11 @@ public enum CoreCommand: Sendable, Equatable {
     case openChat(chatId: String), deleteChat(chatId: String), stop(chatId: String)
     case renameChat(chatId: String, title: String)
     case setWorkdir(chatId: String, path: String?)
-    case send(chatId: String, text: String, model: String)
-    case retry(chatId: String, model: String)
+    case send(chatId: String, text: String, model: String, think: Bool, engine: String)
+    case retry(chatId: String, model: String, think: Bool, engine: String)
+    case getServer, restartServer, stopServer, memory
+    case setServer(ServerSettings)
+    case deleteModel(name: String)
     case permissionReply(requestId: String, allow: Bool)
     case installSkill(path: String)
     case setSkillEnabled(name: String, enabled: Bool)
@@ -32,8 +35,21 @@ public enum CoreCommand: Sendable, Equatable {
         case .stop(let id): set("stop", ["chat_id": id])
         case .renameChat(let id, let title): set("rename_chat", ["chat_id": id, "title": title])
         case .setWorkdir(let id, let path): set("set_workdir", ["chat_id": id, "path": path as Any? ?? NSNull()])
-        case .send(let id, let text, let model): set("send", ["chat_id": id, "text": text, "model": model])
-        case .retry(let id, let model): set("retry", ["chat_id": id, "model": model])
+        case .send(let id, let text, let model, let think, let engine):
+            set("send", ["chat_id": id, "text": text, "model": model, "think": think, "engine": engine])
+        case .retry(let id, let model, let think, let engine):
+            set("retry", ["chat_id": id, "model": model, "think": think, "engine": engine])
+        case .getServer: set("get_server")
+        case .restartServer: set("restart_server")
+        case .stopServer: set("stop_server")
+        case .memory: set("memory")
+        case .deleteModel(let name): set("delete_model", ["name": name])
+        case .setServer(let s):
+            set("set_server", ["settings": [
+                "port": s.port, "expose": s.expose, "models_dir": s.modelsDir, "context_length": s.contextLength,
+                "keep_alive": s.keepAlive, "num_parallel": s.numParallel, "max_loaded": s.maxLoaded,
+                "flash_attention": s.flashAttention, "kv_cache_type": s.kvCacheType, "auto_start": s.autoStart,
+            ] as [String: Any]])
         case .permissionReply(let id, let allow): set("permission_reply", ["request_id": id, "allow": allow])
         case .installSkill(let path): set("install_skill", ["path": path])
         case .setSkillEnabled(let name, let enabled): set("set_skill_enabled", ["name": name, "enabled": enabled])
@@ -65,6 +81,38 @@ public struct SkillInfo: Decodable, Sendable, Equatable, Identifiable {
     public var id: String { name }
 }
 
+public struct Stats: Decodable, Sendable, Equatable {
+    public let promptTokens, outputTokens, loadMs, promptMs, evalMs, totalMs: Int
+    public let numCtx: Int
+
+    public var tokensPerSecond: Double? { evalMs > 0 ? Double(outputTokens) * 1000 / Double(evalMs) : nil }
+    /// How much of the context window the last request and reply filled, 0...1.
+    public var contextUsed: Double { numCtx > 0 ? min(1, Double(promptTokens + outputTokens) / Double(numCtx)) : 0 }
+}
+
+public struct ServerSettings: Decodable, Sendable, Equatable {
+    public var port: Int
+    public var expose: Bool
+    public var modelsDir: String
+    public var contextLength: Int
+    public var keepAlive: String
+    public var numParallel, maxLoaded: Int
+    public var flashAttention: Bool
+    public var kvCacheType: String
+    public var autoStart: Bool
+}
+
+public struct ServerInfo: Sendable, Equatable {
+    public let status, version, log: String
+    public let settings: ServerSettings
+}
+
+public struct LoadedModel: Decodable, Sendable, Equatable, Identifiable {
+    public let name: String
+    public let size, sizeVram, contextLength: Int64
+    public var id: String { name }
+}
+
 public struct Chat: Decodable, Sendable {
     public let id: String
     public let title: String
@@ -79,6 +127,8 @@ public struct Message: Decodable, Sendable {
     public let thinking: String?
     public let toolCalls: [ToolCall]?
     public let toolName: String?
+    public let stats: Stats?
+    public let thinkingMs: Int?
 }
 
 public struct ToolCall: Decodable, Sendable {
@@ -113,14 +163,21 @@ public enum CoreEvent: Sendable {
     case toolEnd(chatId: String, callId: String, ok: Bool, output: String)
     case turnDone(chatId: String, reason: String)
     case error(chatId: String?, code: String, message: String)
+    case phase(chatId: String, phase: String)
+    case stats(chatId: String, Stats)
+    case server(ServerInfo)
+    case memory([LoadedModel])
 
     private struct Envelope: Decodable {
         let type: String
-        let models: [ModelInfo]?, chats: [ChatSummary]?, chat: Chat?, skills: [SkillInfo]?
+        let chats: [ChatSummary]?, chat: Chat?, skills: [SkillInfo]?
         let name, status, chatId, text, callId, summary, requestId, detail, output, reason, code, message: String?
         let kind: DeltaKind?
         let completed, total: Int64?
         let ok: Bool?
+        let phase, log, version: String?
+        let stats: Stats?
+        let settings: ServerSettings?
     }
 
     public static func decode(_ data: Data) throws -> CoreEvent {
@@ -131,8 +188,14 @@ public enum CoreEvent: Sendable {
             guard let value else { throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "kolom hilang: \(e.type)")) }
             return value
         }
+        struct Models<T: Decodable>: Decodable { let models: [T] }
         switch e.type {
-        case "models": return .models(try need(e.models))
+        case "models": return .models(try decoder.decode(Models<ModelInfo>.self, from: data).models)
+        case "memory": return .memory(try decoder.decode(Models<LoadedModel>.self, from: data).models)
+        case "phase": return .phase(chatId: try need(e.chatId), phase: try need(e.phase))
+        case "stats": return .stats(chatId: try need(e.chatId), try need(e.stats))
+        case "server":
+            return .server(ServerInfo(status: try need(e.status), version: try need(e.version), log: try need(e.log), settings: try need(e.settings)))
         case "pull_progress": return .pullProgress(name: try need(e.name), status: try need(e.status), completed: try need(e.completed), total: try need(e.total))
         case "chats": return .chats(try need(e.chats))
         case "chat": return .chat(try need(e.chat))

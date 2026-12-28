@@ -10,15 +10,17 @@ struct ChatView: View {
         VStack(spacing: 0) {
             if state.items.isEmpty {
                 Spacer()
-                Text("Apa yang mau dikerjakan?").font(.system(size: 28, design: .serif))
+                Text("Apa yang mau dikerjakan?").font(.system(size: 28, weight: .semibold))
                 Text("Pilih folder kerja lewat tombol + agar agent bisa membaca dan mengubah file.")
                     .foregroundStyle(.secondary).padding(.top, 4)
                 Spacer()
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(state.items) { MessageView(item: $0) }
-                        if state.isRunning && state.pendingPermission == nil {
+                        ForEach(state.items) { item in
+                            MessageView(item: item, live: state.isRunning && item.id == state.items.last?.id)
+                        }
+                        if state.isRunning, case .user = state.items.last?.kind {
                             ProgressView().controlSize(.small)
                         }
                     }
@@ -31,8 +33,8 @@ struct ChatView: View {
             }
             VStack(spacing: 10) {
                 if let permission = state.pendingPermission { PermissionCard(permission: permission).id(permission.requestId) }
-                if let banner = state.errorBanner { BannerView(banner: banner) }
-                Composer(showSettings: $showSettings)
+                if let banner = state.errorBanner { BannerView(banner: banner, showSettings: $showSettings) }
+                PromptBar(showSettings: $showSettings)
             }
             .frame(maxWidth: Theme.width)
             .padding([.horizontal, .bottom], 20)
@@ -85,6 +87,7 @@ struct PermissionCard: View {
 struct BannerView: View {
     @Environment(AppState.self) private var state
     let banner: Banner
+    @Binding var showSettings: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -92,11 +95,12 @@ struct BannerView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(banner.message)
                 if banner.code == "ollama_down" {
-                    Text("Jalankan scripts/start-ollama.sh dari folder proyek di Terminal, lalu tekan Coba lagi.")
+                    Text("Buka Setelan, bagian Server, untuk menjalankan Ollama, lalu tekan Coba lagi.")
                         .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
             Spacer()
+            if banner.code == "ollama_down" { Button("Setelan") { showSettings = true } }
             if ["ollama_down", "model_missing", "out_of_memory", "other"].contains(banner.code) {
                 Button("Coba lagi") { state.retry() }
             }
