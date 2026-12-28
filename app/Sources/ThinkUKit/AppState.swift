@@ -15,6 +15,10 @@ public struct Banner: Equatable, Sendable {
     public let chatId: String?
     public let code: String
     public let message: String
+
+    public init(chatId: String?, code: String, message: String) {
+        (self.chatId, self.code, self.message) = (chatId, code, message)
+    }
 }
 
 public struct PullProgress: Equatable, Sendable {
