@@ -23,7 +23,8 @@ async fn main() {
         data_dir,
         ollama_url: std::env::var("THINKU_OLLAMA_URL").ok(),
         ollama_bin: bundled("THINKU_OLLAMA_BIN", resources, "ollama/ollama"),
-        claude_bin: bundled("THINKU_CLAUDE_BIN", resources, "claude/claude"),
+        ocd_bin: bundled("THINKU_OCD_BIN", resources, "ocd/ocd"),
+        rg_bin: bundled("THINKU_RG_BIN", resources, "rg/rg"),
         models_dir,
     };
     run(BufReader::new(tokio::io::stdin()), tokio::io::stdout(), config).await;

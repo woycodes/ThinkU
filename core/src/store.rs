@@ -19,9 +19,16 @@ pub struct Chat {
     pub model: Option<String>,
     #[serde(default)]
     pub messages: Vec<Message>,
-    /// Session of the bundled Claude Code CLI, when that engine has been used.
+    /// The session of the agent engine that holds this chat's context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claude_session: Option<String>,
+    pub session: Option<Session>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub id: String,
+    /// A session stays in the folder it was made in.
+    pub dir: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -56,10 +63,6 @@ pub struct Stats {
 impl Message {
     pub fn new(role: &str, content: impl Into<String>) -> Self {
         Message { role: role.into(), content: content.into(), ..Default::default() }
-    }
-    /// A copy without the fields that only the app cares about.
-    pub fn for_model(&self) -> Self {
-        Message { stats: None, thinking_ms: None, ..self.clone() }
     }
     pub fn user(content: impl Into<String>) -> Self {
         Self::new("user", content)
@@ -145,7 +148,7 @@ impl Store {
             workdir: None,
             model: None,
             messages: vec![],
-            claude_session: None,
+            session: None,
         };
         self.save(&mut chat)?;
         Ok(chat)

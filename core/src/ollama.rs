@@ -1,7 +1,7 @@
-use crate::protocol::{DeltaKind, ModelInfo};
-use crate::store::{Message, Stats, ToolCall};
+use crate::protocol::ModelInfo;
+use crate::store::Message;
 use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -50,23 +50,6 @@ impl From<reqwest::Error> for OllamaError {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub struct ChatRequest {
-    pub model: String,
-    pub messages: Vec<Message>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<Value>,
-    pub think: bool,
-    pub options: Value,
-    stream: bool,
-}
-
-impl ChatRequest {
-    pub fn new(model: &str, messages: Vec<Message>, tools: Vec<Value>, think: bool, num_ctx: u32) -> Self {
-        ChatRequest { model: model.into(), messages, tools, think, options: json!({ "num_ctx": num_ctx }), stream: true }
-    }
-}
-
 /// Splits a byte stream into lines, decoding only complete lines.
 #[derive(Default)]
 pub struct LineBuffer(Vec<u8>);
@@ -84,16 +67,6 @@ impl LineBuffer {
     pub fn rest(&mut self) -> String {
         String::from_utf8_lossy(&std::mem::take(&mut self.0)).into_owned()
     }
-}
-
-#[derive(Deserialize, Default)]
-struct ChunkMessage {
-    #[serde(default)]
-    content: String,
-    #[serde(default)]
-    thinking: String,
-    #[serde(default)]
-    tool_calls: Vec<ToolCall>,
 }
 
 #[derive(Clone)]
@@ -170,51 +143,6 @@ impl Ollama {
             }
         }
         handle(buffer.rest())
-    }
-
-    pub async fn chat(&self, req: &ChatRequest, mut on_delta: impl FnMut(DeltaKind, &str)) -> Result<Message, OllamaError> {
-        let mut msg = Message::new("assistant", "");
-        let mut thinking = String::new();
-        let mut done = false;
-        let mut stats = Stats::default();
-        self.stream("/api/chat", req, |v| {
-            if v["done"].as_bool().unwrap_or(false) {
-                done = true;
-                let n = |k: &str| v[k].as_u64().unwrap_or(0);
-                let ms = |k: &str| n(k) / 1_000_000;
-                stats = Stats {
-                    prompt_tokens: n("prompt_eval_count"),
-                    output_tokens: n("eval_count"),
-                    load_ms: ms("load_duration"),
-                    prompt_ms: ms("prompt_eval_duration"),
-                    eval_ms: ms("eval_duration"),
-                    total_ms: ms("total_duration"),
-                    num_ctx: 0,
-                };
-            }
-            let chunk: ChunkMessage = serde_json::from_value(v["message"].clone()).unwrap_or_default();
-            if !chunk.thinking.is_empty() {
-                on_delta(DeltaKind::Thinking, &chunk.thinking);
-                thinking.push_str(&chunk.thinking);
-            }
-            if !chunk.content.is_empty() {
-                on_delta(DeltaKind::Text, &chunk.content);
-                msg.content.push_str(&chunk.content);
-            }
-            msg.tool_calls.extend(chunk.tool_calls);
-        })
-        .await?;
-        if !done {
-            return Err(OllamaError::Other("jawaban terputus".into()));
-        }
-        if !thinking.is_empty() {
-            msg.thinking = Some(thinking);
-        }
-        msg.stats = Some(stats);
-        if !req.think {
-            split_leak(&mut msg);
-        }
-        Ok(msg)
     }
 
     /// Models currently in memory, as Ollama reports them.

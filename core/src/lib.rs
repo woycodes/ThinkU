@@ -1,9 +1,8 @@
-pub mod protocol;
-pub mod store;
-pub mod ollama;
-pub mod tools;
-pub mod skills;
 pub mod agent;
-pub mod server;
+pub mod ocd;
+pub mod ollama;
+pub mod protocol;
 pub mod runner;
-pub mod claude;
+pub mod server;
+pub mod skills;
+pub mod store;

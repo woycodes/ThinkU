@@ -1,5 +1,5 @@
 use crate::protocol::SkillInfo;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -154,22 +154,8 @@ impl Skills {
         self.set_enabled(name, true)
     }
 
-    pub fn body(&self, name: &str) -> Option<String> {
-        if self.disabled().contains(name) {
-            return None;
-        }
-        let (_, _, body) = self.read(name)?;
-        Some(format!("Folder skill: {}\n\n{body}", self.folder(name).ok()?.display()))
+    /// The instructions of a skill, without its frontmatter.
+    pub fn text(&self, name: &str) -> Option<String> {
+        Some(self.read(name)?.2)
     }
-}
-
-pub fn tool_definition(skills: &[SkillInfo]) -> Value {
-    let names: Vec<&str> = skills.iter().filter(|s| s.enabled).map(|s| s.name.as_str()).collect();
-    json!({"type":"function","function":{"name":"use_skill",
-        "description":"Load the full instructions of a skill before doing a task it covers.",
-        "parameters":{"type":"object","properties":{"name":{"type":"string","enum":names}},"required":["name"]}}})
-}
-
-pub fn prompt_index(skills: &[SkillInfo]) -> String {
-    skills.iter().filter(|s| s.enabled).map(|s| format!("- {}: {}\n", s.name, s.description)).collect()
 }

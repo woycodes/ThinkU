@@ -1,262 +1,435 @@
-use crate::ollama::{ChatRequest, Ollama};
+//! One turn of a chat, run by ocd and translated into our events and history.
+use crate::ocd::{links_out, Api, Ocd};
+use crate::ollama::{split_leak, Ollama};
 use crate::protocol::{DeltaKind, Event, ModelInfo};
-use crate::skills::{self, Skills};
-use crate::store::{Chat, Message, Store, ToolCall};
-use crate::tools;
+use crate::skills::Skills;
+use crate::store::{Chat, Message, Session, Stats, Store, ToolCall, ToolFunction};
+use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
-use tokio::sync::{mpsc::UnboundedSender, oneshot};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-
-const MAX_STEPS: usize = 25;
-const STOPPED: &str = "Dihentikan.";
-const SHORT_OUTPUT: usize = 500;
-const CUT: &str = "\n[dipotong agar muat di konteks; baca lagi dengan offset bila perlu]";
 
 pub type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
 
-#[derive(Clone)]
+const MAX_STEPS: u32 = 25;
+const MAX_OUTPUT: usize = 20_000;
+const MAX_HISTORY: usize = 12_000;
+
 pub struct Ctx {
     pub ollama: Ollama,
+    pub ocd: Ocd,
     pub skills: Skills,
     pub store: Store,
     pub events: UnboundedSender<Event>,
     pub pending: Pending,
     pub cancel: CancellationToken,
     pub think: bool,
-    /// Set when a model thought although it was told not to.
+    /// Set when the model thought although it was told not to.
     pub thought_anyway: Arc<AtomicBool>,
 }
 
-impl Ctx {
-    pub fn new(ollama: Ollama, skills: Skills, store: Store, events: UnboundedSender<Event>) -> Self {
-        Ctx { ollama, skills, store, events, pending: Pending::default(), cancel: CancellationToken::new(), think: true, thought_anyway: Arc::default() }
+fn clip(text: &str) -> String {
+    match text.char_indices().nth(MAX_OUTPUT) {
+        Some((end, _)) => format!("{}\n… (dipotong)", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
+/// What was said before, for a session that did not see it.
+fn recap(messages: &[Message]) -> String {
+    let lines: String = messages
+        .iter()
+        .filter(|m| matches!(m.role.as_str(), "user" | "assistant") && !m.content.is_empty())
+        .map(|m| format!("{}: {}\n", if m.role == "user" { "Pengguna" } else { "Asisten" }, m.content))
+        .collect();
+    let skip = lines.chars().count().saturating_sub(MAX_HISTORY);
+    lines.chars().skip(skip).collect()
+}
+
+fn rule(action: &str, resource: &str, effect: &str) -> Value {
+    json!({"action": action, "resource": resource, "effect": effect})
+}
+
+/// Everything is denied unless listed; later rules win.
+fn rules(folder: Option<&str>, skills: &[String], searches: bool) -> Vec<Value> {
+    let mut rules = vec![rule("*", "*", "deny"), rule("webfetch", "*", "ask"), rule("websearch", "*", "ask")];
+    rules.extend(skills.iter().map(|s| rule("skill", s, "allow")));
+    let Some(folder) = folder else { return rules };
+    let links = links_out(folder.as_ref());
+    rules.push(rule("read", "*", "allow"));
+    rules.extend([rule("read", "*.env", "ask"), rule("read", "*.env.*", "ask"), rule("read", "*.env.example", "allow")]);
+    for link in &links {
+        rules.extend([rule("read", link, "ask"), rule("read", &format!("{link}/*"), "ask")]);
+    }
+    if searches {
+        // Their resource is the pattern, so a link leading out cannot be told apart by path.
+        let effect = if links.is_empty() { "allow" } else { "ask" };
+        rules.extend([rule("grep", "*", effect), rule("glob", "*", effect)]);
+    }
+    for action in ["edit", "shell", "external_directory"] {
+        rules.push(rule(action, "*", "ask"));
+    }
+    rules
+}
+
+#[derive(Default)]
+struct Step {
+    text: String,
+    thinking: String,
+    calls: Vec<ToolCall>,
+    results: Vec<Message>,
+    first_token: Option<Instant>,
+    /// When the model finished its reply; tools and questions come after.
+    streamed: Option<Instant>,
+    thought_at: Option<Instant>,
+    thinking_ms: u64,
+}
+
+impl Step {
+    fn token(&mut self) {
+        self.first_token.get_or_insert_with(Instant::now);
     }
 
-    pub fn reply(&self, request_id: &str, allow: bool) {
-        if let Some(tx) = self.pending.lock().unwrap().remove(request_id) {
-            let _ = tx.send(allow);
+    fn end_thinking(&mut self) {
+        if let Some(since) = self.thought_at.take() {
+            self.thinking_ms += since.elapsed().as_millis() as u64;
         }
     }
+}
 
-    pub(crate) fn emit(&self, event: Event) {
+struct Call {
+    name: String,
+    input: Value,
+}
+
+struct Run<'a> {
+    ctx: &'a Ctx,
+    api: Api,
+    chat: &'a mut Chat,
+    session: String,
+    folder: Option<String>,
+    num_ctx: u32,
+    step: Step,
+    calls: HashMap<String, Call>,
+    /// When the model was last asked for something.
+    asked: Instant,
+}
+
+impl Ctx {
+    fn emit(&self, event: Event) {
         let _ = self.events.send(event);
     }
 
-    pub(crate) fn fail(&self, chat_id: &str, code: &str, message: String) {
-        self.emit(Event::Error { chat_id: Some(chat_id.into()), code: code.into(), message });
+    pub fn fail(&self, chat: &str, code: &str, message: String) {
+        self.emit(Event::Error { chat_id: Some(chat.into()), code: code.into(), message });
     }
 
-    pub(crate) fn push(&self, chat: &mut Chat, message: Message) {
-        chat.messages.push(message);
+    fn done(&self, chat: &str, reason: &str) {
+        self.emit(Event::TurnDone { chat_id: chat.into(), reason: reason.into() });
+    }
+
+    fn save(&self, chat: &mut Chat) {
         if let Err(e) = self.store.save(chat) {
             self.fail(&chat.id, "warning", format!("Gagal menyimpan chat: {e}"));
         }
     }
+}
 
-    pub(crate) fn done(&self, chat_id: &str, reason: &str) {
-        self.emit(Event::TurnDone { chat_id: chat_id.into(), reason: reason.into() });
-    }
-
-    /// History as sent to the model: system prompt first, `/skill` messages expanded.
-    fn request(&self, chat: &Chat, model: &ModelInfo, workdir: Option<&Path>) -> ChatRequest {
-        let skills = self.skills.list();
-        let mut system = String::from("You are ThinkU, an AI agent running on the user's Mac. Reply in the user's language.");
-        let mut defs = vec![];
-        if let Some(w) = workdir.filter(|_| model.supports_tools) {
-            system.push_str(&format!("\nWork folder: {}. Use the tools to inspect files before changing them.", w.display()));
-            defs = tools::definitions();
+/// Where the session works and whether that is a folder the user chose.
+fn location(ctx: &Ctx, chat: &Chat) -> Result<(String, Option<String>), String> {
+    match &chat.workdir {
+        Some(path) => {
+            let dir = std::fs::canonicalize(path).ok().filter(|p| p.is_dir()).ok_or_else(|| format!("Folder kerja tidak ditemukan: {path}"))?;
+            let dir = dir.display().to_string();
+            Ok((dir.clone(), Some(dir)))
         }
-        if model.supports_tools && skills.iter().any(|s| s.enabled) {
-            system.push_str("\nSkills (call use_skill to load one before doing a task it covers):\n");
-            system.push_str(&skills::prompt_index(&skills));
-            defs.push(skills::tool_definition(&skills));
-        }
-        let mut messages = vec![Message::new("system", system)];
-        messages.extend(chat.messages.iter().map(|m| {
-            let mut m = m.for_model();
-            let slash = m.content.strip_prefix('/').filter(|_| m.role == "user");
-            if let Some(body) = slash.and_then(|rest| self.skills.body(rest.split_whitespace().next()?)) {
-                m.content = format!("{}\n\n<skill>\n{body}\n</skill>", m.content);
-            }
-            m
-        }));
-        fit(&mut messages, model.num_ctx as usize);
-        ChatRequest::new(&model.name, messages, defs, model.supports_thinking && self.think, model.num_ctx)
-    }
-
-    /// Runs one tool call, asking the user first when needed. `Err` text goes back to the model.
-    async fn tool(&self, chat_id: &str, call: &ToolCall, model: &ModelInfo, workdir: Option<&PathBuf>) -> Result<String, String> {
-        let (name, args) = (call.function.name.as_str(), &call.function.arguments);
-        if self.cancel.is_cancelled() {
-            return Err(STOPPED.into());
-        }
-        if name == "use_skill" {
-            let skill = args["name"].as_str().unwrap_or("");
-            return self.skills.body(skill).ok_or_else(|| format!("Skill \"{skill}\" tidak ada."));
-        }
-        let workdir = workdir.filter(|_| model.supports_tools);
-        let Some(workdir) = workdir.filter(|_| tools::definitions().iter().any(|d| d["function"]["name"] == name)) else {
-            return Err(format!("Tool \"{name}\" tidak tersedia."));
-        };
-        if tools::needs_permission(name, args, workdir) {
-            let request_id = uuid::Uuid::new_v4().to_string();
-            let (tx, rx) = oneshot::channel();
-            self.pending.lock().unwrap().insert(request_id.clone(), tx);
-            self.emit(Event::PermissionRequest {
-                chat_id: chat_id.into(),
-                request_id: request_id.clone(),
-                name: name.into(),
-                detail: tools::detail(name, args, workdir),
-            });
-            let allowed = tokio::select! {
-                biased;
-                _ = self.cancel.cancelled() => None,
-                answer = rx => Some(answer.unwrap_or(false)),
-            };
-            self.pending.lock().unwrap().remove(&request_id);
-            match allowed {
-                None => return Err(STOPPED.into()),
-                Some(false) => return Err("Pengguna menolak. Jangan mencoba cara lain untuk hal yang sama; jelaskan singkat lalu tunggu arahan pengguna.".into()),
-                Some(true) => {}
-            }
-        }
-        tokio::select! {
-            biased;
-            _ = self.cancel.cancelled() => Err(STOPPED.into()),
-            result = tools::execute(name, args, workdir) => result,
-        }
+        None => Ok((ctx.ocd.no_folder().map_err(|e| e.to_string())?.display().to_string(), None)),
     }
 }
 
-fn shorten(text: &mut String, max: usize) {
-    if text.len() > max {
-        let mut end = max.saturating_sub(CUT.len());
-        while !text.is_char_boundary(end) {
-            end -= 1;
+/// Finds or makes the chat's session. Returns it and what the model still has to be told.
+async fn session(ctx: &Ctx, api: &Api, chat: &mut Chat, dir: &str, rules: Vec<Value>, model: Value) -> Result<(String, String), String> {
+    if let Some(old) = chat.session.clone() {
+        let path = format!("/api/session/{}", old.id);
+        if old.dir == dir && api.get(&path).await.is_ok() {
+            api.patch(&path, json!({"permissions": rules, "title": chat.title})).await?;
+            api.post(&format!("{path}/model"), json!({ "model": model })).await?;
+            return Ok((old.id, String::new()));
         }
-        text.truncate(end);
-        text.push_str(CUT);
     }
+    let body = json!({"location": {"directory": dir}, "permissions": rules, "title": chat.title, "model": model});
+    let created = api.post("/api/session", body).await?;
+    let id = created["data"]["id"].as_str().ok_or("Mesin agent tidak memberi sesi.")?.to_string();
+    chat.session = Some(Session { id: id.clone(), dir: dir.to_string() });
+    ctx.save(chat);
+    let before = chat.messages.iter().rposition(|m| m.role == "user").unwrap_or(0);
+    let history = recap(&chat.messages[..before]);
+    let history = if history.is_empty() { history } else { format!("<riwayat percakapan sebelumnya>\n{history}</riwayat>\n\n") };
+    Ok((id, history))
 }
 
-/// Keeps what is sent within the context window, assuming about 4 characters per token:
-/// one tool result gets at most a quarter, the whole history three quarters. Old tool
-/// results shrink first, then old turns go; the latest user message always stays.
-fn fit(messages: &mut Vec<Message>, num_ctx: usize) {
-    let budget = num_ctx * 3;
-    let size = |m: &[Message]| m.iter().map(|m| m.content.len()).sum::<usize>();
-    for m in messages.iter_mut().filter(|m| m.role == "tool") {
-        shorten(&mut m.content, num_ctx);
-    }
-    let mut total = size(messages);
-    for m in messages.iter_mut().filter(|m| m.role == "tool") {
-        if total <= budget {
-            return;
-        }
-        let before = m.content.len();
-        shorten(&mut m.content, SHORT_OUTPUT);
-        total -= before - m.content.len();
-    }
-    while total > budget {
-        let Some(latest) = messages.iter().rposition(|m| m.role == "user") else { return };
-        if latest <= 1 {
-            return;
-        }
-        // Drop one whole old turn so no tool result is left without its call.
-        let next = messages[2..=latest].iter().position(|m| m.role == "user").map_or(latest, |i| i + 2);
-        total -= size(&messages[1..next]);
-        messages.drain(1..next);
-    }
-}
-
-pub async fn run_turn(ctx: &Ctx, chat: &mut Chat, model: &ModelInfo) {
+/// Runs the last message of `chat` through ocd. Always ends with `TurnDone` or an error.
+pub async fn run_turn(ctx: &Ctx, chat: &mut Chat, model: &ModelInfo, config: String) {
     let id = chat.id.clone();
-    let workdir = chat.workdir.as_ref().map(PathBuf::from);
-    if let Some(w) = workdir.as_ref().filter(|w| !w.is_dir()) {
-        return ctx.fail(&id, "other", format!("Folder kerja tidak ditemukan: {}", w.display()));
+    let (dir, folder) = match location(ctx, chat) {
+        Ok(found) => found,
+        Err(e) => return ctx.fail(&id, "other", e),
+    };
+    let enabled: Vec<_> = ctx.skills.list().into_iter().filter(|s| s.enabled).collect();
+    let loaded = ctx.ollama.loaded().await.unwrap_or_default().iter().any(|m| m["name"] == model.name.as_str());
+    ctx.emit(Event::Phase { chat_id: id.clone(), phase: if loaded { "prompt" } else { "loading_model" }.into() });
+
+    let names: Vec<String> = enabled.iter().map(|s| s.name.clone()).collect();
+    let mut reference = json!({"providerID": "ollama", "id": model.name});
+    if !ctx.think && model.supports_thinking {
+        reference["variant"] = json!("off");
     }
+    let setup = async {
+        let api = ctx.ocd.api(config, &ctx.skills, &enabled).await?;
+        let rules = rules(folder.as_deref(), &names, ctx.ocd.searches());
+        let (session, history) = session(ctx, &api, chat, &dir, rules, reference).await?;
+        let events = api.events().await?;
+        Ok::<_, String>((api, session, history, events))
+    };
+    let (api, session, history, mut events) = tokio::select! {
+        _ = ctx.cancel.cancelled() => return ctx.done(&id, "stopped"),
+        setup = setup => match setup {
+            Ok(ready) => ready,
+            Err(e) => return ctx.fail(&id, "other", e),
+        },
+    };
+
+    let text = match chat.messages.last() {
+        Some(m) if m.role == "user" => m.content.clone(),
+        _ => "Lanjutkan.".to_string(),
+    };
+    let skill = text.strip_prefix('/').and_then(|t| t.split_whitespace().next()).filter(|n| names.iter().any(|s| s == n));
+    let mut prompt = json!({"text": format!("{history}{text}")});
+    if let Some(skill) = skill {
+        prompt["skills"] = json!([{"id": skill}]);
+    }
+    let asked = Instant::now();
+    if let Err(e) = api.post(&format!("/api/session/{session}/prompt"), prompt).await {
+        return ctx.fail(&id, "other", e);
+    }
+
+    let mut run = Run { ctx, api, chat, session, folder, num_ctx: model.num_ctx, step: Step::default(), calls: HashMap::new(), asked };
     let mut steps = 0;
+    let mut failure = String::new();
+    // Set once we asked ocd to stop; the reason is what the turn ends with.
+    let mut stopping: Option<&str> = None;
     loop {
-        let request = ctx.request(chat, model, workdir.as_deref());
-        let loaded = ctx.ollama.loaded().await.is_ok_and(|l| l.iter().any(|m| m["name"] == model.name.as_str()));
-        let phase = if loaded { "prompt" } else { "loading_model" };
-        ctx.emit(Event::Phase { chat_id: id.clone(), phase: phase.into() });
-        let mut thought: Option<(Instant, Instant)> = None;
-        let (mut content, mut thinking) = (String::new(), String::new());
-        let result = tokio::select! {
-            biased;
-            _ = ctx.cancel.cancelled() => None,
-            r = ctx.ollama.chat(&request, |kind, text| {
-                match kind {
-                    DeltaKind::Text => content.push_str(text),
-                    DeltaKind::Thinking => {
-                        thinking.push_str(text);
-                        let now = Instant::now();
-                        thought = Some((thought.map_or(now, |t| t.0), now));
-                    }
-                }
-                ctx.emit(Event::Delta { chat_id: id.clone(), kind, text: text.into() });
-            }) => Some(r),
-        };
-        let thinking_ms = thought.map(|(from, to)| (to - from).as_millis() as u64);
-        let message = match result {
-            Some(Ok(mut m)) => {
-                if !ctx.think && m.thinking.is_some() {
-                    ctx.thought_anyway.store(true, Ordering::Relaxed);
-                }
-                m.thinking_ms = thinking_ms;
-                if let Some(stats) = m.stats.as_mut() {
-                    stats.num_ctx = model.num_ctx;
-                    ctx.emit(Event::Stats { chat_id: id.clone(), stats: stats.clone() });
-                }
-                m
+        let event = tokio::select! {
+            _ = ctx.cancel.cancelled(), if stopping.is_none() => {
+                run.interrupt().await;
+                stopping = Some("stopped");
+                continue;
             }
-            stopped_or_failed => {
-                if !content.is_empty() {
-                    let thinking = Some(thinking).filter(|t| !t.is_empty());
-                    ctx.push(chat, Message { thinking, thinking_ms, ..Message::new("assistant", content) });
-                }
-                match stopped_or_failed {
-                    Some(Err(e)) => ctx.fail(&id, e.code(), e.to_string()),
-                    _ => ctx.done(&id, "stopped"),
-                }
-                return;
-            }
+            _ = tokio::time::sleep(Duration::from_secs(10)), if stopping.is_some() => break,
+            event = events.next() => event,
         };
-        let calls = message.tool_calls.clone();
-        ctx.push(chat, message);
-        if calls.is_empty() {
-            return ctx.done(&id, "done");
+        let Some(event) = event else {
+            run.flush();
+            return ctx.fail(&id, "other", "Mesin agent berhenti di tengah jalan. Kirim ulang pesan.".into());
+        };
+        let data = &event["data"];
+        if data["sessionID"] != run.session.as_str() {
+            continue;
         }
-        for call in &calls {
-            let name = call.function.name.clone();
-            let call_id = uuid::Uuid::new_v4().to_string();
-            ctx.emit(Event::ToolStart {
-                chat_id: id.clone(),
-                call_id: call_id.clone(),
-                name: name.clone(),
-                summary: tools::summary(&name, &call.function.arguments),
-            });
-            let result = if steps < MAX_STEPS {
-                ctx.tool(&id, call, model, workdir.as_ref()).await
-            } else {
-                Err("Batas langkah tercapai.".into())
-            };
-            steps += 1;
-            let ok = result.is_ok();
-            let output = result.unwrap_or_else(|e| e);
-            ctx.emit(Event::ToolEnd { chat_id: id.clone(), call_id, ok, output: output.clone() });
-            ctx.push(chat, Message { tool_name: Some(name), ..Message::new("tool", output) });
+        match event["type"].as_str().unwrap_or_default() {
+            "session.step.started" => run.step = Step::default(),
+            "session.step.streamed" => run.step.streamed = Some(Instant::now()),
+            "session.reasoning.started" => {
+                run.step.token();
+                run.step.thought_at = Some(Instant::now());
+            }
+            "session.reasoning.delta" => run.delta(DeltaKind::Thinking, data),
+            "session.reasoning.ended" => run.step.end_thinking(),
+            "session.text.delta" => run.delta(DeltaKind::Text, data),
+            "session.tool.input.started" => {
+                run.step.token();
+                let call = Call { name: data["name"].as_str().unwrap_or("alat").to_string(), input: Value::Null };
+                run.calls.insert(data["id"].as_str().unwrap_or_default().to_string(), call);
+            }
+            "session.tool.called" => run.tool_called(data),
+            "session.tool.success" => run.tool_ended(data, true),
+            "session.tool.failed" => run.tool_ended(data, false),
+            "permission.asked" => {
+                if !run.ask(data).await && stopping.is_none() {
+                    run.interrupt().await;
+                    stopping = Some("stopped");
+                }
+            }
+            "session.step.ended" => {
+                run.step_ended(data);
+                steps += 1;
+                if steps >= MAX_STEPS && data["finish"] == "tool-calls" && stopping.is_none() {
+                    run.interrupt().await;
+                    stopping = Some("step_limit");
+                }
+            }
+            "session.step.failed" => failure = data["error"]["message"].as_str().unwrap_or_default().to_string(),
+            "session.execution.failed" => {
+                run.flush();
+                let message = data["error"]["message"].as_str().filter(|m| !m.is_empty()).unwrap_or(&failure);
+                let code = if message.contains("memory") { "out_of_memory" } else { "other" };
+                return ctx.fail(&id, code, format!("Mesin agent: {message}"));
+            }
+            "session.execution.succeeded" | "session.execution.interrupted" => break,
+            _ => {}
         }
-        if ctx.cancel.is_cancelled() {
-            return ctx.done(&id, "stopped");
+    }
+    run.flush();
+    ctx.done(&id, stopping.unwrap_or("done"));
+}
+
+impl Run<'_> {
+    async fn interrupt(&self) {
+        let _ = self.api.post(&format!("/api/session/{}/interrupt", self.session), Value::Null).await;
+    }
+
+    fn delta(&mut self, kind: DeltaKind, data: &Value) {
+        let text = data["delta"].as_str().unwrap_or_default();
+        if text.is_empty() {
+            return;
         }
-        if steps >= MAX_STEPS {
-            return ctx.done(&id, "step_limit");
+        self.step.token();
+        if kind == DeltaKind::Text {
+            self.step.end_thinking();
+            self.step.text.push_str(text);
+        } else {
+            self.step.thinking.push_str(text);
         }
+        self.ctx.emit(Event::Delta { chat_id: self.chat.id.clone(), kind, text: text.into() });
+    }
+
+    /// The part of a tool's input worth showing, relative to the folder.
+    fn target(&self, input: &Value) -> String {
+        let text = ["command", "pattern", "path", "url", "id"].iter().find_map(|k| input[*k].as_str()).unwrap_or_default();
+        match &self.folder {
+            Some(folder) => text.strip_prefix(&format!("{folder}/")).unwrap_or(text).to_string(),
+            None => text.to_string(),
+        }
+    }
+
+    fn tool_called(&mut self, data: &Value) {
+        let call_id = data["id"].as_str().unwrap_or_default().to_string();
+        let input = data["input"].clone();
+        let target = self.target(&input);
+        let call = self.calls.entry(call_id.clone()).or_insert_with(|| Call { name: "alat".into(), input: Value::Null });
+        call.input = input.clone();
+        let name = call.name.clone();
+        self.step.end_thinking();
+        self.step.calls.push(ToolCall { function: ToolFunction { name: name.clone(), arguments: input } });
+        let summary = format!("{name} {target}").trim().to_string();
+        self.ctx.emit(Event::ToolStart { chat_id: self.chat.id.clone(), call_id, name, summary });
+    }
+
+    fn tool_ended(&mut self, data: &Value, ok: bool) {
+        let call_id = data["id"].as_str().unwrap_or_default().to_string();
+        let output = if ok {
+            data["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")
+        } else {
+            data["error"]["message"].as_str().unwrap_or("Gagal.").to_string()
+        };
+        let output = clip(&output);
+        let name = self.calls.get(&call_id).map(|c| c.name.clone());
+        self.step.results.push(Message { tool_name: name, ..Message::new("tool", output.clone()) });
+        self.ctx.emit(Event::ToolEnd { chat_id: self.chat.id.clone(), call_id, ok, output });
+    }
+
+    /// Shows the card and passes the answer on. False when the turn was stopped instead.
+    async fn ask(&mut self, data: &Value) -> bool {
+        let request = data["id"].as_str().unwrap_or_default().to_string();
+        let action = data["action"].as_str().unwrap_or_default();
+        let call = data["source"]["id"].as_str().and_then(|id| self.calls.get(id));
+        let input = call.map(|c| c.input.clone()).unwrap_or(Value::Null);
+        let resources: Vec<&str> = data["resources"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let resources = resources.join("\n");
+        let patches: String = data["metadata"]["files"].as_array().into_iter().flatten().filter_map(|f| f["patch"].as_str()).collect();
+        let (name, detail) = match action {
+            "edit" => {
+                let name = if call.is_some_and(|c| c.name == "write") { "write_file" } else { "edit_file" };
+                (name, if patches.is_empty() { resources } else { format!("{resources}\n\n{patches}") })
+            }
+            "shell" => ("run_command", input["command"].as_str().map(str::to_string).unwrap_or(resources)),
+            "webfetch" | "websearch" => ("web", input["url"].as_str().or(input["query"].as_str()).map(str::to_string).unwrap_or(resources)),
+            "external_directory" => ("external_directory", format!("{resources}\n\n{}", self.target(&input))),
+            "read" => ("read_file", resources),
+            other => (other, resources),
+        };
+        let (tx, rx) = oneshot::channel();
+        self.ctx.pending.lock().unwrap().insert(request.clone(), tx);
+        self.ctx.emit(Event::PermissionRequest { chat_id: self.chat.id.clone(), request_id: request.clone(), name: name.into(), detail: clip(&detail) });
+        let allow = tokio::select! {
+            _ = self.ctx.cancel.cancelled() => None,
+            allow = rx => Some(allow.unwrap_or(false)),
+        };
+        self.ctx.pending.lock().unwrap().remove(&request);
+        let Some(allow) = allow else { return false };
+        // A message with the refusal lets the model carry on instead of ending the turn.
+        let reply = if allow { json!({"decision": "once"}) } else { json!({"decision": "reject", "message": "Pengguna menolak aksi ini. Jangan dicoba lagi."}) };
+        if let Err(e) = self.api.post(&format!("/api/session/{}/permission/{request}/reply", self.session), reply).await {
+            self.ctx.fail(&self.chat.id, "warning", e);
+        }
+        true
+    }
+
+    fn step_ended(&mut self, data: &Value) {
+        self.step.end_thinking();
+        let tokens = &data["tokens"];
+        let n = |v: &Value| v.as_u64().unwrap_or(0);
+        let now = Instant::now();
+        let end = self.step.streamed.unwrap_or(now);
+        let started = self.asked;
+        let first = self.step.first_token.unwrap_or(end);
+        self.asked = now;
+        let ms = |from: Instant, to: Instant| to.saturating_duration_since(from).as_millis() as u64;
+        let stats = Stats {
+            prompt_tokens: n(&tokens["input"]) + n(&tokens["cache"]["read"]) + n(&tokens["cache"]["write"]),
+            output_tokens: n(&tokens["output"]) + n(&tokens["reasoning"]),
+            load_ms: 0,
+            prompt_ms: ms(started, first),
+            eval_ms: ms(first, end),
+            total_ms: ms(started, end),
+            num_ctx: self.num_ctx,
+        };
+        self.keep(Some(stats.clone()));
+        self.ctx.emit(Event::Stats { chat_id: self.chat.id.clone(), stats });
+    }
+
+    /// Moves what the current step produced into the chat and saves it.
+    fn keep(&mut self, stats: Option<Stats>) {
+        let step = std::mem::take(&mut self.step);
+        if step.text.is_empty() && step.thinking.is_empty() && step.calls.is_empty() {
+            return;
+        }
+        let mut message = Message::new("assistant", step.text);
+        if !step.thinking.is_empty() {
+            message.thinking = Some(step.thinking);
+            message.thinking_ms = Some(step.thinking_ms);
+        }
+        message.tool_calls = step.calls;
+        message.stats = stats;
+        if !self.ctx.think && message.content.contains("</think>") {
+            split_leak(&mut message);
+            self.ctx.thought_anyway.store(true, Ordering::Relaxed);
+        }
+        // Each call needs a result, or the saved history no longer lines up.
+        let mut results = step.results;
+        results.resize_with(message.tool_calls.len(), || Message::new("tool", "Dibatalkan."));
+        self.chat.messages.push(message);
+        self.chat.messages.extend(results);
+        self.ctx.save(self.chat);
+    }
+
+    /// Keeps a reply that was cut short.
+    fn flush(&mut self) {
+        self.step.end_thinking();
+        self.keep(None);
     }
 }

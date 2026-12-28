@@ -1,5 +1,5 @@
 use crate::agent::{run_turn, Ctx, Pending};
-use crate::claude::{run_claude, Claude};
+use crate::ocd::{self, Ocd};
 use crate::runner::{Runner, ServerSettings, Status};
 use crate::ollama::{Ollama, OllamaError};
 use crate::protocol::{Command, Event, ModelInfo};
@@ -20,7 +20,10 @@ pub struct Config {
     /// Use this Ollama as it is; otherwise the settings decide and we may start one.
     pub ollama_url: Option<String>,
     pub ollama_bin: Option<PathBuf>,
-    pub claude_bin: Option<PathBuf>,
+    /// The agent engine.
+    pub ocd_bin: Option<PathBuf>,
+    /// ripgrep for its search tools.
+    pub rg_bin: Option<PathBuf>,
     /// Where models go until the user picks another folder.
     pub models_dir: Option<PathBuf>,
 }
@@ -31,10 +34,6 @@ struct Settings(PathBuf);
 impl Settings {
     fn read(&self) -> Value {
         std::fs::read(&self.0).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}))
-    }
-    /// A model without its own value follows the server's default.
-    fn context(&self, model: &str, default: u32) -> u32 {
-        self.read()["num_ctx"][model].as_u64().map_or(default, |n| n as u32)
     }
     fn server(&self, models_dir: &str) -> ServerSettings {
         let mut s: ServerSettings = serde_json::from_value(self.read()["server"].clone()).unwrap_or_default();
@@ -54,11 +53,6 @@ impl Settings {
     fn set_server(&self, server: &ServerSettings) -> std::io::Result<()> {
         let mut all = self.read();
         all["server"] = json!(server);
-        self.write(all)
-    }
-    fn set_num_ctx(&self, model: &str, num_ctx: u32) -> std::io::Result<()> {
-        let mut all = self.read();
-        all["num_ctx"][model] = json!(num_ctx.clamp(1024, 1_048_576));
         self.write(all)
     }
     fn write(&self, all: Value) -> std::io::Result<()> {
@@ -84,7 +78,7 @@ struct Server {
     default_models: String,
     /// Absent when the caller supplied its own Ollama.
     runner: Option<Runner>,
-    claude: Option<Claude>,
+    ocd: Option<Ocd>,
     external_url: String,
 }
 
@@ -100,10 +94,10 @@ fn ollama_error(events: &UnboundedSender<Event>, chat_id: Option<String>, e: Oll
     error(events, chat_id, e.code(), e.to_string());
 }
 
-async fn send_models(ollama: Ollama, settings: Settings, default_ctx: u32, events: UnboundedSender<Event>) {
+async fn send_models(ollama: Ollama, settings: Settings, context: u32, events: UnboundedSender<Event>) {
     match ollama.list_models().await {
         Ok(models) => {
-            let models = models.into_iter().map(|m| ModelInfo { num_ctx: settings.context(&m.name, default_ctx), always_thinks: settings.always_thinks(&m.name), ..m }).collect();
+            let models = models.into_iter().map(|m| ModelInfo { num_ctx: context, always_thinks: settings.always_thinks(&m.name), ..m }).collect();
             let _ = events.send(Event::Models { models });
         }
         Err(e) => ollama_error(&events, None, e),
@@ -181,10 +175,15 @@ impl Server {
         result.is_ok()
     }
 
-    fn start_turn(&mut self, mut chat: Chat, model: String, think: bool, engine: String) {
+    fn start_turn(&mut self, mut chat: Chat, model: String, think: bool) {
+        let Some(ocd) = self.ocd.clone() else {
+            let message = "Mesin agent (ocd) tidak ada di dalam aplikasi ini. Bangun ulang dengan scripts/build-app.sh.";
+            return error(&self.events, Some(chat.id), "other", message);
+        };
         let cancel = CancellationToken::new();
         let mut ctx = Ctx {
             ollama: self.ollama.clone(),
+            ocd,
             skills: self.skills.clone(),
             store: self.store.clone(),
             events: self.events.clone(),
@@ -196,43 +195,44 @@ impl Server {
         let settings = self.settings.clone();
         // Asking such a model not to think only mixes its thoughts into the answer.
         ctx.think |= settings.always_thinks(&model);
-        let default_ctx = self.server.context_length;
-        let claude = self.claude.clone().map(|c| Claude { base_url: url(&self.server), ..c });
-        let claude = match (&self.runner, claude) {
-            (None, Some(c)) => Some(Claude { base_url: self.external_url.clone(), ..c }),
-            (_, c) => c,
-        };
+        let context = self.server.context_length;
+        let base = if self.runner.is_some() { url(&self.server) } else { self.external_url.clone() };
         let id = chat.id.clone();
         let task = tokio::spawn(async move {
-            let info = tokio::select! {
+            let models = tokio::select! {
                 _ = ctx.cancel.cancelled() => {
                     let _ = ctx.events.send(Event::TurnDone { chat_id: chat.id, reason: "stopped".into() });
                     return;
                 }
-                info = ctx.ollama.model(&model) => info,
+                models = ctx.ollama.list_models() => models,
             };
-            match info {
-                Ok(info) => {
-                    let info = ModelInfo { num_ctx: settings.context(&model, default_ctx), ..info };
-                    match (engine.as_str(), &claude) {
-                        ("claude", Some(claude)) => run_claude(&ctx, claude, &mut chat, &info).await,
-                        ("claude", None) => ctx.fail(&chat.id, "other", "Claude Code tidak ada di dalam aplikasi ini. Bangun ulang dengan scripts/build-app.sh.".into()),
-                        _ => run_turn(&ctx, &mut chat, &info).await,
-                    }
-                }
+            let models = models.map(|all| all.into_iter().map(|m| ModelInfo { num_ctx: context, ..m }).collect::<Vec<_>>());
+            match models {
+                Ok(models) => match models.iter().find(|m| m.name == model) {
+                    Some(info) => run_turn(&ctx, &mut chat, info, ocd::config(&base, &models, context)).await,
+                    None => ollama_error(&ctx.events, Some(chat.id.clone()), OllamaError::ModelMissing),
+                },
                 Err(e) => ollama_error(&ctx.events, Some(chat.id.clone()), e),
             }
             if ctx.thought_anyway.load(Ordering::Relaxed) {
                 if let Err(e) = settings.set_always_thinks(&model) {
                     ctx.fail(&chat.id, "warning", format!("Gagal menyimpan setelan: {e}"));
                 }
-                // Reload the cleaned-up answer and lock the switch for this model.
-                let _ = ctx.events.send(Event::Chat { chat: chat.clone() });
-                send_models(ctx.ollama.clone(), settings, default_ctx, ctx.events.clone()).await;
+                // Show the cleaned-up answer and lock the switch for this model.
+                let _ = ctx.events.send(Event::Reload { chat_id: chat.id.clone() });
+                send_models(ctx.ollama.clone(), settings, context, ctx.events.clone()).await;
             }
             let _ = ctx.events.send(Event::Chats { chats: ctx.store.list() });
         });
         self.turns.insert(id, Turn { cancel, task });
+    }
+
+    /// Drops the engine's copy of a conversation.
+    fn forget(&self, chat_id: &str) {
+        let session = self.store.load(chat_id).ok().and_then(|c| c.session);
+        if let (Some(ocd), Some(session)) = (self.ocd.clone(), session) {
+            tokio::spawn(async move { ocd.forget(&session.id).await });
+        }
     }
 
     async fn stop_and_wait(&mut self, id: &str) {
@@ -260,10 +260,6 @@ impl Server {
                     }
                 });
             }
-            Command::SetNumCtx { model, num_ctx } => match self.settings.set_num_ctx(&model, num_ctx) {
-                Ok(()) => self.models(),
-                Err(e) => error(&self.events, None, "other", e.to_string()),
-            },
             Command::ListChats => self.chats(),
             Command::NewChat => match self.store.create() {
                 Ok(chat) => {
@@ -278,6 +274,7 @@ impl Server {
             },
             Command::DeleteChat { chat_id } => {
                 self.stop_and_wait(&chat_id).await;
+                self.forget(&chat_id);
                 if let Err(e) = self.store.delete(&chat_id) {
                     error(&self.events, None, "other", e.to_string());
                 }
@@ -298,19 +295,19 @@ impl Server {
                     self.emit(Event::Chat { chat });
                 }
             }
-            Command::Send { chat_id, text, model, think, engine } => {
+            Command::Send { chat_id, text, model, think } => {
                 if let Some(mut chat) = self.idle_chat(&chat_id) {
                     chat.messages.push(Message::user(text));
                     chat.model = Some(model.clone());
                     if self.save(&mut chat) {
                         self.chats();
-                        self.start_turn(chat, model, think, engine);
+                        self.start_turn(chat, model, think);
                     }
                 }
             }
-            Command::Retry { chat_id, model, think, engine } => {
+            Command::Retry { chat_id, model, think } => {
                 if let Some(chat) = self.idle_chat(&chat_id) {
-                    self.start_turn(chat, model, think, engine);
+                    self.start_turn(chat, model, think);
                 }
             }
             Command::Stop { chat_id } => {
@@ -404,7 +401,7 @@ pub async fn run(input: impl AsyncBufRead + Unpin, mut output: impl AsyncWrite +
         _ => None,
     };
     let base = if external_url.is_empty() { url(&server_settings) } else { external_url.clone() };
-    let claude = cfg.claude_bin.map(|bin| Claude { bin, home: cfg.data_dir.join("claude"), base_url: base.clone() });
+    let ocd = cfg.ocd_bin.map(|bin| Ocd::new(bin, cfg.data_dir.join("ocd"), cfg.rg_bin));
     let mut server = Server {
         ollama: Ollama::new(&base),
         skills: Skills::new(&cfg.data_dir.join("skills")),
@@ -413,7 +410,7 @@ pub async fn run(input: impl AsyncBufRead + Unpin, mut output: impl AsyncWrite +
         server: server_settings,
         default_models,
         runner,
-        claude,
+        ocd,
         external_url: base,
         events,
         pending: Pending::default(),
@@ -432,6 +429,9 @@ pub async fn run(input: impl AsyncBufRead + Unpin, mut output: impl AsyncWrite +
     let ids: Vec<String> = server.turns.keys().cloned().collect();
     for id in ids {
         server.stop_and_wait(&id).await;
+    }
+    if let Some(ocd) = server.ocd.take() {
+        ocd.close().await;
     }
     if let Some(runner) = server.runner.take() {
         runner.close().await;

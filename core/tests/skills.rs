@@ -1,4 +1,4 @@
-use thinku_core::skills::{prompt_index, Skills};
+use thinku_core::skills::Skills;
 
 const SKILL: &str = "---\nname: rapi\ndescription: Merapikan kode\n---\nIsi petunjuk.\n";
 
@@ -13,8 +13,8 @@ fn install_md_file() {
     let (d, s) = setup();
     std::fs::write(d.path().join("x.md"), SKILL).unwrap();
     assert_eq!(s.install(&d.path().join("x.md")).unwrap().name, "rapi");
-    assert!(s.body("rapi").unwrap().contains("Isi petunjuk."));
-    assert!(prompt_index(&s.list()).contains("rapi: Merapikan kode"));
+    assert!(s.text("rapi").unwrap().contains("Isi petunjuk."));
+    assert_eq!(s.list()[0].description, "Merapikan kode");
 }
 
 #[test]
@@ -68,10 +68,9 @@ fn disabled_skill_hidden_from_body_and_index() {
     std::fs::write(d.path().join("x.md"), SKILL).unwrap();
     s.install(&d.path().join("x.md")).unwrap();
     s.set_enabled("rapi", false).unwrap();
-    assert!(s.body("rapi").is_none() && !s.list()[0].enabled);
-    assert!(!prompt_index(&s.list()).contains("rapi"));
+    assert!(!s.list()[0].enabled);
     s.set_enabled("rapi", true).unwrap();
-    assert!(s.body("rapi").is_some());
+    assert!(s.list()[0].enabled);
     s.delete("rapi").unwrap();
     assert!(s.list().is_empty());
 }
@@ -84,5 +83,5 @@ fn folder_with_symlinked_skill_file_installs() {
     std::fs::write(d.path().join("asli.md"), SKILL).unwrap();
     std::os::unix::fs::symlink(d.path().join("asli.md"), src.join("SKILL.md")).unwrap();
     s.install(&src).unwrap();
-    assert!(s.body("rapi").is_some());
+    assert!(s.text("rapi").is_some());
 }
