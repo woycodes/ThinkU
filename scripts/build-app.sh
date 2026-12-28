@@ -15,7 +15,7 @@ mkdir -p "$out/MacOS" "$out/Resources" "$root/build/icon.iconset"
 cp "$bin/ThinkU" "$out/MacOS/ThinkU"
 cp core/target/release/thinku-core "$out/MacOS/thinku-core"
 
-swift scripts/make-icon.swift build/icon.png
+swift scripts/make-icon.swift assets/icon-reference.png build/icon.png
 for s in 16 32 128 256 512; do
   sips -z $s $s build/icon.png --out build/icon.iconset/icon_${s}x${s}.png >/dev/null
   sips -z $((s*2)) $((s*2)) build/icon.png --out build/icon.iconset/icon_${s}x${s}@2x.png >/dev/null
