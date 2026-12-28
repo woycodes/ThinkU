@@ -115,7 +115,7 @@ impl Ctx {
             self.pending.lock().unwrap().remove(&request_id);
             match allowed {
                 None => return Err(STOPPED.into()),
-                Some(false) => return Err("Pengguna menolak.".into()),
+                Some(false) => return Err("Pengguna menolak. Jangan mencoba cara lain untuk hal yang sama; jelaskan singkat lalu tunggu arahan pengguna.".into()),
                 Some(true) => {}
             }
         }

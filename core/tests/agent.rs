@@ -77,7 +77,8 @@ async fn denied_write_leaves_disk_untouched() {
     answer_permission(&mut e, false).await;
     let chat = turn.await.unwrap();
     assert!(!e.dir.path().join("w/new").exists());
-    assert_eq!(chat.messages[2].content, "Pengguna menolak.");
+    assert!(chat.messages[2].content.starts_with("Pengguna menolak."));
+    assert!(chat.messages[2].content.contains("Jangan"), "model is not told to stop trying");
 }
 
 #[tokio::test]
