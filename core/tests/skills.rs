@@ -75,3 +75,14 @@ fn disabled_skill_hidden_from_body_and_index() {
     s.delete("rapi").unwrap();
     assert!(s.list().is_empty());
 }
+
+#[test]
+fn folder_with_symlinked_skill_file_installs() {
+    let (d, s) = setup();
+    let src = d.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(d.path().join("asli.md"), SKILL).unwrap();
+    std::os::unix::fs::symlink(d.path().join("asli.md"), src.join("SKILL.md")).unwrap();
+    s.install(&src).unwrap();
+    assert!(s.body("rapi").is_some());
+}

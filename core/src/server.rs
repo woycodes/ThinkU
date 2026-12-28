@@ -93,7 +93,7 @@ impl Server {
     /// Loads a chat that is free to change, or explains why it cannot be.
     fn idle_chat(&self, id: &str) -> Option<Chat> {
         if self.busy(id) {
-            error(&self.events, Some(id.into()), "other", "Chat ini masih berjalan. Tunggu atau hentikan dulu.");
+            error(&self.events, Some(id.into()), "busy", "Chat ini masih berjalan. Tunggu atau hentikan dulu.");
             return None;
         }
         self.store.load(id).map_err(|e| error(&self.events, Some(id.into()), "other", format!("Chat tidak bisa dibuka: {e}"))).ok()

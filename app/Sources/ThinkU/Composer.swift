@@ -19,6 +19,7 @@ struct Composer: View {
                 }
                 TextEditor(text: $draft)
                     .scrollContentBackground(.hidden)
+                    .scrollIndicators(.never)
                     .focused($focused)
                     .onKeyPress(keys: [.return]) { press in
                         if press.modifiers.contains(.shift) { return .ignored }
@@ -63,9 +64,9 @@ struct Composer: View {
 
     private var plusMenu: some View {
         Menu {
-            Button("Pilih folder kerja…", action: chooseFolder)
+            Button("Pilih folder kerja…", action: chooseFolder).disabled(state.isRunning)
             if state.currentChat?.workdir != nil {
-                Button("Lepas folder kerja") { setFolder(nil) }
+                Button("Lepas folder kerja") { setFolder(nil) }.disabled(state.isRunning)
             }
             Divider()
             ForEach(state.skills.filter(\.enabled)) { skill in

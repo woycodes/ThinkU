@@ -30,7 +30,7 @@ struct ChatView: View {
                 .id(state.currentChat?.id)
             }
             VStack(spacing: 10) {
-                if let permission = state.pendingPermission { PermissionCard(permission: permission) }
+                if let permission = state.pendingPermission { PermissionCard(permission: permission).id(permission.requestId) }
                 if let banner = state.errorBanner { BannerView(banner: banner) }
                 Composer(showSettings: $showSettings)
             }

@@ -121,8 +121,9 @@ impl Skills {
             copy_dir(source, &staging).map_err(io)?;
         } else {
             std::fs::create_dir_all(&staging).map_err(io)?;
-            std::fs::write(staging.join("SKILL.md"), text).map_err(io)?;
         }
+        // Written from what was read: a symlinked SKILL.md is not copied above.
+        std::fs::write(staging.join("SKILL.md"), text).map_err(io)?;
         if target.exists() {
             std::fs::remove_dir_all(&target).map_err(io)?;
         }

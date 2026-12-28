@@ -172,3 +172,21 @@ async fn ollama_down_emits_error_event() {
     let last = drain(&mut e.events).pop().unwrap();
     assert_eq!((last["type"].as_str(), last["code"].as_str()), (Some("error"), Some("ollama_down")));
 }
+
+#[tokio::test]
+async fn large_tool_output_does_not_crowd_out_the_request() {
+    let read = |p: &str| call("read_file", json!({ "path": p }));
+    let s = ollama(vec![read("big"), read("big"), read("big"), read("big"), text("ok")]).await;
+    let mut e = env(&s.uri(), true);
+    std::fs::write(e.dir.path().join("w/big"), "abcdefgh\n".repeat(1500)).unwrap();
+    e.chat.messages.insert(0, Message::new("assistant", "LAMA".repeat(5000)));
+    e.chat.messages.insert(0, Message::user("permintaan lama"));
+    run_turn(&e.ctx, &mut e.chat, &model()).await;
+    let last = requests(&s).await.pop().unwrap();
+    let sent = last["messages"].as_array().unwrap();
+    let total: usize = sent.iter().map(|m| m["content"].as_str().unwrap_or("").len()).sum();
+    assert!(total <= 4096 * 3, "{total}");
+    assert!(sent.iter().any(|m| m["content"] == "tolong"), "latest user message lost");
+    // The saved history stays complete.
+    assert!(e.chat.messages.iter().any(|m| m.role == "tool" && m.content.len() > 10_000));
+}

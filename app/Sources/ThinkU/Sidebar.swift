@@ -16,6 +16,7 @@ struct Sidebar: View {
                         Text(chat.title).lineLimit(1).tag(chat.id)
                             .contextMenu {
                                 Button("Ganti nama…") { title = chat.title; renaming = chat }
+                                    .disabled(state.isRunning(chat.id))
                                 Button("Hapus…", role: .destructive) { deleting = chat }
                             }
                     }

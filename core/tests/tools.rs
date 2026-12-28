@@ -97,3 +97,35 @@ async fn command_reports_exit_code_and_does_not_wait_for_background() {
     execute("run_command", &json!({"command":"sleep 5 & echo ok"}), &w).await.unwrap();
     assert!(t.elapsed() < Duration::from_secs(3));
 }
+
+#[tokio::test]
+async fn command_runs_in_a_login_shell() {
+    let (_d, w) = work();
+    let out = execute("run_command", &json!({"command":"[[ -o login ]] && echo ya"}), &w).await.unwrap();
+    assert!(out.contains("ya"), "{out}");
+}
+
+#[tokio::test]
+async fn tilde_means_home_and_card_shows_real_path() {
+    let (_d, w) = work();
+    let home = std::env::var("HOME").unwrap();
+    let e = execute("read_file", &json!({"path":"~/thinku-tidak-ada"}), &w).await.unwrap_err();
+    assert!(e.contains(&format!("{home}/thinku-tidak-ada")), "{e}");
+    assert!(needs_permission("read_file", &json!({"path":"~/x"}), &w));
+    let card = thinku_core::tools::detail("write_file", &json!({"path":"~/x.txt","content":"c"}), &w);
+    assert!(card.starts_with(&format!("{home}/x.txt\n")), "{card}");
+    let real = w.canonicalize().unwrap();
+    let card = thinku_core::tools::detail("edit_file", &json!({"path":"a.txt"}), &w);
+    assert!(card.starts_with(&real.join("a.txt").display().to_string()), "{card}");
+}
+
+#[tokio::test]
+async fn search_can_be_abandoned_midway() {
+    let (_d, w) = work();
+    for i in 0..3000 {
+        std::fs::write(w.join(format!("f{i}")), "x\n".repeat(200)).unwrap();
+    }
+    let args = json!({"pattern":"tidak-ada"});
+    let r = tokio::time::timeout(Duration::from_millis(1), execute("search", &args, &w)).await;
+    assert!(r.is_err(), "search blocked the runtime");
+}

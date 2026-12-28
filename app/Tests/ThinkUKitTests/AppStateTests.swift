@@ -86,3 +86,40 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
     #expect(s.items.map(\.kind) == [.user("halo")] && s.isRunning)
     #expect(sent.commands.filter { $0.contains("\"send\"") }.count == 1)
 }
+
+@Test @MainActor func busyErrorKeepsTurnAndPermission() throws {
+    let s = state()
+    s.apply(try event(chatA))
+    s.apply(try event(#"{"type":"permission_request","chat_id":"a","request_id":"r","name":"run_command","detail":"ls"}"#))
+    for code in ["busy", "warning"] {
+        s.apply(try event(#"{"type":"error","chat_id":"a","code":"\#(code)","message":"m"}"#))
+        #expect(s.pendingPermission?.requestId == "r")
+    }
+}
+
+@Test @MainActor func retryOnlyRerunsTheChatThatFailed() throws {
+    let sent = Sent()
+    let s = state(sent)
+    s.apply(try event(chatA.replacingOccurrences(of: #""messages":[]"#, with: #""messages":[{"role":"user","content":"u"}]"#)))
+    s.apply(try event(#"{"type":"models","models":[{"name":"m","size_bytes":1,"supports_tools":true,"supports_thinking":false,"num_ctx":1}]}"#))
+    s.apply(try event(#"{"type":"error","code":"ollama_down","message":"m"}"#))
+    s.retry()
+    #expect(!sent.commands.contains { $0.contains("\"retry\"") })
+    s.apply(try event(#"{"type":"error","chat_id":"a","code":"ollama_down","message":"m"}"#))
+    s.retry()
+    #expect(sent.commands.contains { $0.contains("\"retry\"") })
+}
+
+@Test @MainActor func allowIgnoredRightAfterACardAppears() throws {
+    let sent = Sent()
+    var time = Date(timeIntervalSince1970: 100)
+    let s = state(sent)
+    s.now = { time }
+    s.apply(try event(chatA))
+    s.apply(try event(#"{"type":"permission_request","chat_id":"a","request_id":"r","name":"run_command","detail":"ls"}"#))
+    s.reply(allow: true)
+    #expect(sent.commands.isEmpty && s.pendingPermission != nil)
+    time += 1
+    s.reply(allow: true)
+    #expect(sent.commands.count == 1 && s.pendingPermission == nil)
+}

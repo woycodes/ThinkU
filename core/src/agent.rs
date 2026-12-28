@@ -11,6 +11,8 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_STEPS: usize = 25;
 const STOPPED: &str = "Dihentikan.";
+const SHORT_OUTPUT: usize = 500;
+const CUT: &str = "\n[dipotong agar muat di konteks; baca lagi dengan offset bila perlu]";
 
 pub type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
 
@@ -46,7 +48,7 @@ impl Ctx {
     fn push(&self, chat: &mut Chat, message: Message) {
         chat.messages.push(message);
         if let Err(e) = self.store.save(chat) {
-            self.fail(&chat.id, "other", format!("Gagal menyimpan chat: {e}"));
+            self.fail(&chat.id, "warning", format!("Gagal menyimpan chat: {e}"));
         }
     }
 
@@ -77,6 +79,7 @@ impl Ctx {
             }
             m
         }));
+        fit(&mut messages, model.num_ctx as usize);
         ChatRequest::new(&model.name, messages, defs, model.supports_thinking, model.num_ctx)
     }
 
@@ -102,7 +105,7 @@ impl Ctx {
                 chat_id: chat_id.into(),
                 request_id: request_id.clone(),
                 name: name.into(),
-                detail: tools::detail(name, args),
+                detail: tools::detail(name, args, workdir),
             });
             let allowed = tokio::select! {
                 biased;
@@ -121,6 +124,47 @@ impl Ctx {
             _ = self.cancel.cancelled() => Err(STOPPED.into()),
             result = tools::execute(name, args, workdir) => result,
         }
+    }
+}
+
+fn shorten(text: &mut String, max: usize) {
+    if text.len() > max {
+        let mut end = max.saturating_sub(CUT.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str(CUT);
+    }
+}
+
+/// Keeps what is sent within the context window, assuming about 4 characters per token:
+/// one tool result gets at most a quarter, the whole history three quarters. Old tool
+/// results shrink first, then old turns go; the latest user message always stays.
+fn fit(messages: &mut Vec<Message>, num_ctx: usize) {
+    let budget = num_ctx * 3;
+    let size = |m: &[Message]| m.iter().map(|m| m.content.len()).sum::<usize>();
+    for m in messages.iter_mut().filter(|m| m.role == "tool") {
+        shorten(&mut m.content, num_ctx);
+    }
+    let mut total = size(messages);
+    for m in messages.iter_mut().filter(|m| m.role == "tool") {
+        if total <= budget {
+            return;
+        }
+        let before = m.content.len();
+        shorten(&mut m.content, SHORT_OUTPUT);
+        total -= before - m.content.len();
+    }
+    while total > budget {
+        let Some(latest) = messages.iter().rposition(|m| m.role == "user") else { return };
+        if latest <= 1 {
+            return;
+        }
+        // Drop one whole old turn so no tool result is left without its call.
+        let next = messages[2..=latest].iter().position(|m| m.role == "user").map_or(latest, |i| i + 2);
+        total -= size(&messages[1..next]);
+        messages.drain(1..next);
     }
 }
 

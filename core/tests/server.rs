@@ -84,7 +84,7 @@ async fn busy_chat_rejects_second_send() {
     let send = json!({"type":"send","chat_id":id,"text":"satu","model":"m"});
     a.send(send.clone()).await;
     a.send(send).await;
-    assert!(a.until("error").await["message"].as_str().unwrap().contains("masih"));
+    assert_eq!(a.until("error").await["code"], "busy");
     a.send(json!({"type":"delete_chat","chat_id":id})).await;
     loop {
         if a.until("chats").await["chats"] == json!([]) {

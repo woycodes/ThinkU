@@ -2,8 +2,9 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 const MAX_OUTPUT: usize = 30_000;
@@ -12,6 +13,7 @@ const MAX_LINES: usize = 2_000;
 const MAX_FILE: u64 = 10_000_000;
 const MAX_MATCHES: usize = 200;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn definitions() -> Vec<Value> {
     let f = |name: &str, description: &str, props: Value, required: &[&str]| {
@@ -30,8 +32,25 @@ pub fn definitions() -> Vec<Value> {
     ]
 }
 
+/// `~` means the home folder; other relative paths start at the work folder.
 fn resolve(path: &str, workdir: &Path) -> PathBuf {
-    workdir.join(path)
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let rest = if path == "~" { Some("") } else { path.strip_prefix("~/") };
+    match (rest, home()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => workdir.join(path),
+    }
+}
+
+/// The path with symlinks followed, as far as it exists.
+fn real(path: &Path) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => real(parent).join(name),
+        _ => path.to_path_buf(),
+    }
 }
 
 /// True only if `path` certainly stays inside `workdir` after symlinks are resolved.
@@ -73,13 +92,14 @@ pub fn summary(name: &str, args: &Value) -> String {
 }
 
 /// Everything the user needs to judge a permission request; never shortened.
-pub fn detail(name: &str, args: &Value) -> String {
+pub fn detail(name: &str, args: &Value, workdir: &Path) -> String {
     let get = |k: &str| args[k].as_str().unwrap_or("?");
+    let path = || real(&resolve(get("path"), workdir)).display().to_string();
     match name {
         "run_command" => get("command").to_string(),
-        "write_file" => format!("{}\n\n{}", get("path"), get("content")),
-        "edit_file" => format!("{}\n\n--- lama\n{}\n+++ baru\n{}", get("path"), get("old_text"), get("new_text")),
-        _ => args["path"].as_str().unwrap_or("?").to_string(),
+        "write_file" => format!("{}\n\n{}", path(), get("content")),
+        "edit_file" => format!("{}\n\n--- lama\n{}\n+++ baru\n{}", path(), get("old_text"), get("new_text")),
+        _ => path(),
     }
 }
 
@@ -144,7 +164,8 @@ fn list_dir(args: &Value, workdir: &Path) -> Result<String, String> {
     Ok(truncate(names.join("\n"), MAX_OUTPUT))
 }
 
-fn search(args: &Value, workdir: &Path) -> Result<String, String> {
+fn search(args: &Value, workdir: &Path, abandoned: &AtomicBool) -> Result<String, String> {
+    let started = Instant::now();
     let re = Regex::new(arg(args, "pattern")?).map_err(|e| e.to_string())?;
     let root = resolve(args["path"].as_str().unwrap_or("."), workdir);
     let walk = ignore::WalkBuilder::new(&root)
@@ -153,6 +174,10 @@ fn search(args: &Value, workdir: &Path) -> Result<String, String> {
         .build();
     let mut found = vec![];
     'files: for entry in walk.flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())) {
+        if abandoned.load(Ordering::Relaxed) || started.elapsed() > SEARCH_TIMEOUT {
+            found.push("[pencarian dihentikan sebelum selesai; persempit path]".into());
+            break;
+        }
         let Ok(text) = read_text(entry.path()) else { continue };
         let shown = entry.path().strip_prefix(workdir).unwrap_or(entry.path());
         for (n, line) in text.lines().enumerate().filter(|(_, l)| re.is_match(l)) {
@@ -219,7 +244,7 @@ fn collect(pipe: Option<impl AsyncRead + Unpin + Send + 'static>, into: Arc<Mute
 
 pub async fn run_with_timeout(command: &str, workdir: &Path, limit: Duration) -> Result<String, String> {
     let mut child = tokio::process::Command::new("/bin/zsh")
-        .args(["-c", command])
+        .args(["-lc", command])
         .current_dir(workdir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -256,12 +281,27 @@ pub async fn execute(name: &str, args: &Value, workdir: &Path) -> Result<String,
     if name == "run_command" {
         return run_with_timeout(arg(args, "command")?, workdir, COMMAND_TIMEOUT).await;
     }
-    match name {
-        "read_file" => read_file(args, workdir),
-        "list_dir" => list_dir(args, workdir),
-        "search" => search(args, workdir),
-        "write_file" => write_file(args, workdir),
-        "edit_file" => edit_file(args, workdir),
+    // File work runs off the async threads so Stop and other chats stay responsive.
+    let flag = Arc::new(AtomicBool::new(false));
+    let _abandon = Abandon(flag.clone());
+    let (name, args, workdir) = (name.to_string(), args.clone(), workdir.to_path_buf());
+    tokio::task::spawn_blocking(move || match name.as_str() {
+        "read_file" => read_file(&args, &workdir),
+        "list_dir" => list_dir(&args, &workdir),
+        "search" => search(&args, &workdir, &flag),
+        "write_file" => write_file(&args, &workdir),
+        "edit_file" => edit_file(&args, &workdir),
         _ => Err(format!("Tool \"{name}\" tidak dikenal.")),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Tells a blocking tool that nobody is waiting for it any more.
+struct Abandon(Arc<AtomicBool>);
+
+impl Drop for Abandon {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }

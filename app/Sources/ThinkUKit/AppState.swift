@@ -36,6 +36,8 @@ public final class AppState {
     public private(set) var skills: [SkillInfo] = []
     public private(set) var pull: PullProgress?
     public var selectedModel: String?
+    var now: () -> Date = Date.init
+    private var cardShown = Date.distantPast
     public var errorBanner: Banner?
 
     private var running: Set<String> = []
@@ -50,6 +52,7 @@ public final class AppState {
 
     public var pendingPermission: Permission? { currentChat.flatMap { permissions[$0.id] } }
     public var isRunning: Bool { currentChat.map { running.contains($0.id) } ?? false }
+    public func isRunning(_ chatId: String) -> Bool { running.contains(chatId) }
     public var currentModel: ModelInfo? { models.first { $0.name == selectedModel } }
 
     public func command(_ command: CoreCommand) { transmit(command) }
@@ -79,8 +82,10 @@ public final class AppState {
     }
 
     public func retry() {
+        let failed = errorBanner?.chatId
         errorBanner = nil
-        guard let chat = currentChat, let model = selectedModel, !isRunning, !items.isEmpty else {
+        // Only the chat whose turn failed is run again; other errors just reload.
+        guard let chat = currentChat, chat.id == failed, let model = selectedModel, !isRunning, !items.isEmpty else {
             return start()
         }
         running.insert(chat.id)
@@ -94,6 +99,8 @@ public final class AppState {
 
     public func reply(allow: Bool) {
         guard let permission = pendingPermission else { return }
+        // A double-click on the previous card must not approve one nobody has read.
+        if allow && now().timeIntervalSince(cardShown) < 0.5 { return }
         permissions[permission.chatId] = nil
         transmit(.permissionReply(requestId: permission.requestId, allow: allow))
     }
@@ -140,6 +147,7 @@ public final class AppState {
             items.append(ChatItem(kind: .tool(callId: callId, summary: summary, output: nil, ok: true)))
         case .permissionRequest(let permission):
             permissions[permission.chatId] = permission
+            cardShown = now()
         case .toolEnd(let id, let callId, let ok, let output):
             permissions[id] = nil
             guard id == currentChat?.id else { return }
@@ -155,7 +163,8 @@ public final class AppState {
             }
             if stale.remove(id) != nil, id == currentChat?.id { transmit(.openChat(chatId: id)) }
         case .error(let id, let code, let message):
-            if let id { finish(id) }
+            // "busy" and "warning" are notices; the turn goes on.
+            if let id, code != "busy", code != "warning" { finish(id) }
             pull = nil
             if id == nil || id == currentChat?.id {
                 errorBanner = Banner(chatId: id, code: code, message: message)
