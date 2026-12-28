@@ -7,6 +7,7 @@ let package = Package(
     targets: [
         .target(name: "ThinkUKit"),
         .executableTarget(name: "ThinkU", dependencies: ["ThinkUKit"]),
+        .testTarget(name: "ThinkUTests", dependencies: ["ThinkU", "ThinkUKit"]),
         .testTarget(name: "ThinkUKitTests", dependencies: ["ThinkUKit"]),
     ]
 )

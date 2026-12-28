@@ -8,13 +8,14 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading) {
+            Text("Setting").font(.headline).padding(.horizontal, 20).padding(.top, 8)
             TabView {
                 Tab("Server", systemImage: "server.rack") { ServerSettingsView() }
                 Tab("Model", systemImage: "cpu") { ModelSettingsView() }
                 Tab("Skill", systemImage: "wand.and.stars") { SkillSettingsView() }
             }
             HStack {
-                if let banner = state.errorBanner { Text(banner.message).foregroundStyle(.orange).lineLimit(2) }
+                if let banner = state.errorBanner { Text(banner.message).foregroundStyle(Theme.warning).lineLimit(2) }
                 Spacer()
                 Button("Selesai") { dismiss() }.keyboardShortcut(.defaultAction)
             }

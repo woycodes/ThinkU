@@ -21,7 +21,6 @@ final class Session {
         }
         state.selectedModel = UserDefaults.standard.string(forKey: "model")
         state.think = UserDefaults.standard.object(forKey: "think") as? Bool ?? true
-        state.engine = UserDefaults.standard.string(forKey: "engine") ?? "thinku"
         self.client = client
         self.state = state
         if client.launch() {
@@ -52,13 +51,13 @@ struct ThinkUApp: App {
             RootView()
                 .environment(session.state)
                 .frame(minWidth: 760, minHeight: 480)
-                .tint(Theme.accent)
+                .tint(Theme.ink)
                 .onChange(of: session.state.selectedModel) { _, model in
                     UserDefaults.standard.set(model, forKey: "model")
                 }
                 .onChange(of: session.state.think) { _, think in UserDefaults.standard.set(think, forKey: "think") }
-                .onChange(of: session.state.engine) { _, engine in UserDefaults.standard.set(engine, forKey: "engine") }
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1100, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -70,14 +69,17 @@ struct ThinkUApp: App {
 
 struct RootView: View {
     @State private var showSettings = false
+    @AppStorage("sidebar") private var showSidebar = true
 
     var body: some View {
-        NavigationSplitView {
-            Sidebar(showSettings: $showSettings)
-                .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 360)
-        } detail: {
-            ChatView(showSettings: $showSettings)
+        HStack(spacing: 0) {
+            if showSidebar {
+                Sidebar(showSettings: $showSettings).frame(width: 260)
+                Rectangle().fill(Theme.border).frame(width: 1)
+            }
+            ChatView(showSettings: $showSettings, showSidebar: $showSidebar)
         }
+        .ignoresSafeArea()
         .sheet(isPresented: $showSettings) { SettingsView() }
     }
 }

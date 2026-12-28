@@ -63,7 +63,6 @@ public final class AppState {
     public private(set) var lastStats: Stats?
     public private(set) var totalTokens = (input: 0, output: 0)
     public var think = true
-    public var engine = "thinku"
     var now: () -> Date = Date.init
     private var cardShown = Date.distantPast
     public var errorBanner: Banner?
@@ -107,7 +106,7 @@ public final class AppState {
         errorBanner = nil
         items.append(ChatItem(kind: .user(text)))
         running.insert(chat.id)
-        transmit(.send(chatId: chat.id, text: text, model: model, think: think, engine: engine))
+        transmit(.send(chatId: chat.id, text: text, model: model, think: think))
     }
 
     public func retry() {
@@ -119,7 +118,7 @@ public final class AppState {
         }
         running.insert(chat.id)
         transmit(.listModels)
-        transmit(.retry(chatId: chat.id, model: model, think: think, engine: engine))
+        transmit(.retry(chatId: chat.id, model: model, think: think))
     }
 
     public func stop() {

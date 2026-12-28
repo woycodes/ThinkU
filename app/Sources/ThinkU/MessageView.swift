@@ -12,14 +12,15 @@ struct MessageView: View {
             HStack {
                 Spacer(minLength: 80)
                 Text(text).textSelection(.enabled)
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 16))
+                    .font(.system(size: 14))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18))
             }
         case .trace(let trace):
             ThoughtLine(trace: trace, live: live)
         case .answer(let text, let stats):
             VStack(alignment: .leading, spacing: 6) {
-                MarkdownText(source: text)
+                MarkdownText(source: text).font(.system(size: 14)).lineSpacing(4)
                 if let stats {
                     Text(Format.footer(stats)).font(.caption).monospacedDigit().foregroundStyle(.tertiary)
                 }

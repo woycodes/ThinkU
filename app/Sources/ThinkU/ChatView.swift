@@ -5,18 +5,24 @@ import ThinkUKit
 struct ChatView: View {
     @Environment(AppState.self) private var state
     @Binding var showSettings: Bool
+    @Binding var showSidebar: Bool
 
     var body: some View {
         VStack(spacing: 0) {
+            header
             if state.items.isEmpty {
+                // Like Claude: the prompt bar sits in the middle of an empty chat.
                 Spacer()
-                Text("Apa yang mau dikerjakan?").font(.system(size: 28, weight: .semibold))
-                Text("Pilih folder kerja lewat tombol + agar agent bisa membaca dan mengubah file.")
-                    .foregroundStyle(.secondary).padding(.top, 4)
+                Text("Apa yang mau dikerjakan?").font(.system(size: 30, weight: .semibold)).foregroundStyle(Theme.ink)
+                    .padding(.bottom, 24)
+                bottom
+                Text(state.currentChat?.workdir == nil ? "Pilih folder kerja lewat tombol + agar agent bisa membaca dan mengubah file." : " ")
+                    .font(.callout).foregroundStyle(Theme.muted)
+                Spacer()
                 Spacer()
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 20) {
                         ForEach(state.items) { item in
                             MessageView(item: item, live: state.isRunning && item.id == state.items.last?.id)
                         }
@@ -26,24 +32,44 @@ struct ChatView: View {
                     }
                     .frame(maxWidth: Theme.width, alignment: .leading)
                     .frame(maxWidth: .infinity)
-                    .padding(20)
+                    .padding(.horizontal, 24).padding(.vertical, 16)
                 }
                 .defaultScrollAnchor(.bottom)
                 .id(state.currentChat?.id)
+                bottom
             }
-            VStack(spacing: 10) {
-                if let permission = state.pendingPermission { PermissionCard(permission: permission).id(permission.requestId) }
-                if let banner = state.errorBanner { BannerView(banner: banner, showSettings: $showSettings) }
-                PromptBar(showSettings: $showSettings)
-            }
-            .frame(maxWidth: Theme.width)
-            .padding([.horizontal, .bottom], 20)
-            .padding(.top, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background)
-        .navigationTitle(title)
-        .navigationSubtitle(state.currentChat?.workdir.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "Tanpa folder kerja")
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Button { withAnimation(.snappy(duration: 0.2)) { showSidebar.toggle() } } label: {
+                Image(systemName: "sidebar.left").foregroundStyle(Theme.muted).frame(width: 30, height: 28)
+            }
+            .buttonStyle(Ghost(radius: 8))
+            .keyboardShortcut("\\")
+            .help("Tampilkan atau sembunyikan riwayat")
+            .accessibilityLabel("Riwayat")
+            Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1)
+            Spacer()
+        }
+        // Leaves room for the window buttons when the sidebar is away.
+        .padding(.leading, showSidebar ? 14 : 84)
+        .padding(.trailing, 14)
+        .frame(height: 48)
+    }
+
+    private var bottom: some View {
+        VStack(spacing: 10) {
+            if let permission = state.pendingPermission { PermissionCard(permission: permission).id(permission.requestId) }
+            if let banner = state.errorBanner { BannerView(banner: banner, showSettings: $showSettings) }
+            PromptBar(showSettings: $showSettings)
+        }
+        .frame(maxWidth: Theme.width)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 16)
     }
 
     private var title: String {
@@ -60,13 +86,15 @@ struct PermissionCard: View {
         case "run_command": "Izinkan menjalankan perintah ini?"
         case "write_file": "Izinkan menulis file ini?"
         case "edit_file": "Izinkan mengubah file ini?"
-        default: "Izinkan membaca di luar folder kerja?"
+        case "external_directory": "Izinkan mengakses di luar folder kerja?"
+        case "web": "Izinkan mengakses internet?"
+        default: "Izinkan “\(permission.name)”?"
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(question, systemImage: "hand.raised.fill").font(.headline)
+        VStack(alignment: .leading, spacing: 10) {
+            Label(question, systemImage: "hand.raised").font(.system(size: 13, weight: .semibold))
             ScrollView {
                 Text(permission.detail).font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
@@ -74,12 +102,13 @@ struct PermissionCard: View {
             }
             .frame(maxHeight: 180)
             .fixedSize(horizontal: false, vertical: true)
-            HStack {
+            HStack(spacing: 8) {
                 Spacer()
-                Button("Tolak") { state.reply(allow: false) }
-                Button("Izinkan") { state.reply(allow: true) }.buttonStyle(.borderedProminent)
+                Button { state.reply(allow: false) } label: { Text("Tolak").chip() }.buttonStyle(Ghost(filled: true))
+                Button { state.reply(allow: true) } label: { Text("Izinkan").chip() }.buttonStyle(Solid())
             }
         }
+        .foregroundStyle(Theme.ink)
         .card()
     }
 }
@@ -91,29 +120,26 @@ struct BannerView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.warning)
             VStack(alignment: .leading, spacing: 4) {
                 Text(banner.message)
                 if banner.code == "ollama_down" {
-                    Text("Buka Setelan, bagian Server, untuk menjalankan Ollama, lalu tekan Coba lagi.")
-                        .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text("Buka Setting, bagian Server, untuk menjalankan Ollama, lalu tekan Coba lagi.")
+                        .font(.callout).foregroundStyle(Theme.muted).textSelection(.enabled)
                 }
             }
             Spacer()
-            if banner.code == "ollama_down" { Button("Setelan") { showSettings = true } }
-            if ["ollama_down", "model_missing", "out_of_memory", "other"].contains(banner.code) {
-                Button("Coba lagi") { state.retry() }
+            if banner.code == "ollama_down" {
+                Button { showSettings = true } label: { Text("Setting").chip() }.buttonStyle(Ghost(filled: true))
             }
-            Button { state.errorBanner = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+            if ["ollama_down", "model_missing", "out_of_memory", "other"].contains(banner.code) {
+                Button { state.retry() } label: { Text("Coba lagi").chip() }.buttonStyle(Ghost(filled: true))
+            }
+            Button { state.errorBanner = nil } label: { Image(systemName: "xmark").frame(width: 26, height: 26) }
+                .buttonStyle(Ghost())
+                .accessibilityLabel("Tutup")
         }
+        .foregroundStyle(Theme.ink)
         .card()
-    }
-}
-
-extension View {
-    func card() -> some View {
-        padding(12)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.border))
     }
 }

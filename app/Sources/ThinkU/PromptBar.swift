@@ -15,29 +15,31 @@ struct PromptBar: View {
     @State private var draft = ""
     @State private var suggestions: [Suggestion] = []
     @State private var highlighted = 0
+    @State private var choosingExtra = false
     @State private var choosingModel = false
     @State private var addingModel = false
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
             if !suggestions.isEmpty { suggestionList }
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 editor
-                HStack(spacing: 8) {
-                    plusMenu
+                HStack(spacing: 4) {
+                    plusButton
                     modelButton
-                    engineMenu
                     thinkButton
+                    folderChip
                     Spacer()
-                    RAMRing()
+                    RAMRing().padding(.trailing, 6)
                     sendButton
                 }
             }
             .padding(14)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.border))
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22))
+            .overlay(RoundedRectangle(cornerRadius: 22).stroke(Theme.border))
         }
+        .foregroundStyle(Theme.ink)
         .onAppear { focused = true }
         .sheet(isPresented: $addingModel) { AddModelView() }
         .task(id: draft) { await refreshSuggestions() }
@@ -48,7 +50,7 @@ struct PromptBar: View {
             // Invisible copy of the draft that gives the editor its height.
             Text(draft + " ").padding(.horizontal, 5).opacity(0).frame(maxWidth: .infinity, alignment: .leading)
             if draft.isEmpty {
-                Text("Tulis pesan…  / skill, @ file").foregroundStyle(.tertiary).padding(.horizontal, 5).allowsHitTesting(false)
+                Text("Tulis pesan…  / skill, @ file").foregroundStyle(Theme.muted).padding(.horizontal, 5).allowsHitTesting(false)
             }
             TextEditor(text: $draft)
                 .scrollContentBackground(.hidden)
@@ -56,7 +58,7 @@ struct PromptBar: View {
                 .focused($focused)
                 .onKeyPress(keys: [.return, .tab, .upArrow, .downArrow, .escape], action: key)
         }
-        .font(.system(size: 14))
+        .font(.system(size: 15))
         .frame(maxHeight: 200)
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -84,6 +86,7 @@ struct PromptBar: View {
         case .skill(let query):
             suggestions = state.skills
                 .filter { $0.enabled && (query.isEmpty || $0.name.hasPrefix(query)) }
+                .prefix(8)
                 .map { Suggestion(title: "/\($0.name)", detail: $0.description, insert: "/\($0.name)") }
         case .file(let query):
             guard let folder = state.currentChat?.workdir else {
@@ -107,81 +110,88 @@ struct PromptBar: View {
 
     private var suggestionList: some View {
         VStack(spacing: 2) {
-            ForEach(Array(suggestions.prefix(8).enumerated()), id: \.element.id) { index, suggestion in
+            ForEach(Array(suggestions.enumerated()), id: \.element.id) { index, suggestion in
                 Button { choose(suggestion) } label: {
                     HStack(spacing: 12) {
                         Text(suggestion.title).fontWeight(.medium)
-                        Text(suggestion.detail).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                        Text(suggestion.detail).lineLimit(1).truncationMode(.middle).foregroundStyle(Theme.muted)
                         Spacer()
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(index == highlighted ? Theme.bubble : .clear, in: RoundedRectangle(cornerRadius: 8))
-                    .contentShape(Rectangle())
+                    .chip()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(Ghost(filled: index == highlighted))
             }
         }
-        .padding(6)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.border))
+        .card()
     }
 
-    private var plusMenu: some View {
-        Menu {
-            Button("Pilih folder kerja…", action: chooseFolder).disabled(state.isRunning)
-            if state.currentChat?.workdir != nil {
-                Button("Lepas folder kerja") { setFolder(nil) }.disabled(state.isRunning)
+    /// One line of a popover list.
+    private func option(_ title: String, detail: String? = nil, icon: String? = nil, checked: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if let icon { Image(systemName: icon).frame(width: 18) }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).lineLimit(1)
+                    if let detail { Text(detail).font(.caption).foregroundStyle(Theme.muted).lineLimit(1) }
+                }
+                Spacer()
+                if checked { Image(systemName: "checkmark") }
             }
-            Divider()
-            ForEach(state.skills.filter(\.enabled)) { skill in
-                Button("/\(skill.name)") { draft = "/\(skill.name) " + draft; focused = true }
-            }
-            Button("Kelola skill…") { showSettings = true }
-        } label: {
-            Image(systemName: "plus")
+            .padding(.horizontal, 10).padding(.vertical, 7)
         }
-        .menuStyle(.button)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        .buttonStyle(Ghost(radius: 8))
+    }
+
+    private var plusButton: some View {
+        Button { choosingExtra.toggle() } label: {
+            Image(systemName: "plus").font(.system(size: 15)).frame(width: 34, height: 34)
+        }
+        .buttonStyle(Ghost(filled: true))
         .help("Folder kerja dan skill")
+        .accessibilityLabel("Tambah")
+        .popover(isPresented: $choosingExtra, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                option("Pilih folder kerja…", icon: "folder") { choosingExtra = false; chooseFolder() }
+                    .disabled(state.isRunning)
+                ForEach(state.skills.filter(\.enabled)) { skill in
+                    option("/\(skill.name)", detail: skill.description, icon: "wand.and.stars") {
+                        draft = "/\(skill.name) " + draft
+                        choosingExtra = false
+                        focused = true
+                    }
+                }
+                option("Kelola skill…", icon: "gearshape") { choosingExtra = false; showSettings = true }
+            }
+            .padding(8)
+            .frame(width: 280)
+        }
     }
 
     private var modelButton: some View {
         Button { choosingModel.toggle() } label: {
-            HStack(spacing: 4) {
-                Text(state.selectedModel ?? "Belum ada model")
-                Image(systemName: "chevron.down").font(.caption2)
+            HStack(spacing: 5) {
+                Text(state.selectedModel ?? "Belum ada model").lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.muted)
             }
+            .font(.system(size: 13))
+            .chip()
         }
-        .popover(isPresented: $choosingModel, arrowEdge: .top) { modelList }
-    }
-
-    private var modelList: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(state.models) { model in
-                Button {
-                    state.selectedModel = model.name
-                    choosingModel = false
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(model.name).fontWeight(.medium)
-                            Text(tags(model)).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if state.selectedModel == model.name { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+        .buttonStyle(Ghost())
+        .popover(isPresented: $choosingModel, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(state.models) { model in
+                    option(model.name, detail: tags(model), checked: state.selectedModel == model.name) {
+                        state.selectedModel = model.name
+                        choosingModel = false
                     }
-                    .padding(8)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                Divider().padding(.vertical, 4)
+                option("Tambah model…", icon: "arrow.down.circle") { choosingModel = false; addingModel = true }
+                option("Muat ulang daftar", icon: "arrow.clockwise") { state.command(.listModels) }
             }
-            Divider()
-            Button("Tambah model…") { choosingModel = false; addingModel = true }.buttonStyle(.plain).padding(8)
-            Button("Muat ulang daftar") { state.command(.listModels) }.buttonStyle(.plain).padding(8)
+            .padding(8)
+            .frame(width: 280)
         }
-        .padding(8)
-        .frame(width: 280)
     }
 
     private func tags(_ model: ModelInfo) -> String {
@@ -191,47 +201,52 @@ struct PromptBar: View {
         return tags.joined(separator: " · ")
     }
 
-    private var engineMenu: some View {
-        @Bindable var state = state
-        return Menu {
-            Picker("Mesin", selection: $state.engine) {
-                Text("ThinkU").tag("thinku")
-                Text("Claude Code").tag("claude")
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-        } label: {
-            Text(state.engine == "claude" ? "Claude Code" : "ThinkU")
-        }
-        .menuStyle(.button)
-        .fixedSize()
-        .disabled(state.isRunning)
-        .help("Mesin agent. Riwayat tidak dibagi antar mesin.")
-    }
-
     private var thinkButton: some View {
         let locked = state.currentModel?.alwaysThinks == true
         let on = locked || (state.think && state.currentModel?.supportsThinking != false)
         return Button { state.think.toggle() } label: {
-            Label("Berpikir", systemImage: "sparkle").foregroundStyle(on ? Theme.yellow : .secondary)
+            Label("Berpikir", systemImage: "sparkles")
+                .font(.system(size: 13))
+                .foregroundStyle(on ? Theme.ink : Theme.muted)
+                .chip()
         }
+        .buttonStyle(Ghost(filled: on))
         .disabled(locked || state.currentModel?.supportsThinking == false)
         .help(locked ? "Model ini selalu berpikir, tidak bisa dimatikan." : on ? "Mode berpikir aktif. Matikan agar jawaban lebih cepat." : "Mode berpikir mati")
         .accessibilityValue(on ? "aktif" : "mati")
     }
 
+    @ViewBuilder private var folderChip: some View {
+        if let folder = state.currentChat?.workdir {
+            HStack(spacing: 6) {
+                Image(systemName: "folder")
+                Text((folder as NSString).lastPathComponent).lineLimit(1)
+                Button { setFolder(nil) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).frame(width: 18, height: 18) }
+                    .buttonStyle(Ghost(radius: 6))
+                    .disabled(state.isRunning)
+                    .accessibilityLabel("Lepas folder kerja")
+            }
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.muted)
+            .chip()
+            .help(folder)
+        }
+    }
+
     private var sendButton: some View {
         Group {
             if state.isRunning {
-                Button { state.stop() } label: { Image(systemName: "stop.fill").frame(width: 18, height: 18) }
+                Button { state.stop() } label: { Image(systemName: "stop.fill").frame(width: 34, height: 34) }
                     .help("Hentikan")
+                    .accessibilityLabel("Hentikan")
             } else {
-                Button(action: send) { Image(systemName: "arrow.up").fontWeight(.bold).frame(width: 18, height: 18) }
+                Button(action: send) { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)).frame(width: 34, height: 34) }
                     .help("Kirim")
+                    .accessibilityLabel("Kirim")
                     .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.selectedModel == nil)
             }
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(Solid())
     }
 
     private func send() {
@@ -262,17 +277,17 @@ struct AddModelView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Tambah model").font(.headline)
             Text("Ketik nama model Ollama, misalnya qwen3:4b. Ukurannya bisa beberapa GB.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.muted)
             TextField("nama:tag", text: $name).onSubmit(pull)
             if let pull = state.pull {
                 ProgressView(value: pull.total > 0 ? min(1, Double(pull.completed) / Double(pull.total)) : nil)
                 Text("\(pull.name): \(pull.status)").font(.caption)
             }
-            if let banner = state.errorBanner { Text(banner.message).foregroundStyle(.orange) }
+            if let banner = state.errorBanner { Text(banner.message).foregroundStyle(Theme.warning) }
             HStack {
                 Spacer()
-                Button("Tutup") { dismiss() }
-                Button("Unduh", action: pull).buttonStyle(.borderedProminent)
+                Button { dismiss() } label: { Text("Tutup").chip() }.buttonStyle(Ghost(filled: true))
+                Button(action: pull) { Text("Unduh").chip() }.buttonStyle(Solid())
                     .disabled(name.isEmpty || state.pull != nil)
             }
         }

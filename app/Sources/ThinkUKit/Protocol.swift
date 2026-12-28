@@ -7,8 +7,8 @@ public enum CoreCommand: Sendable, Equatable {
     case openChat(chatId: String), deleteChat(chatId: String), stop(chatId: String)
     case renameChat(chatId: String, title: String)
     case setWorkdir(chatId: String, path: String?)
-    case send(chatId: String, text: String, model: String, think: Bool, engine: String)
-    case retry(chatId: String, model: String, think: Bool, engine: String)
+    case send(chatId: String, text: String, model: String, think: Bool)
+    case retry(chatId: String, model: String, think: Bool)
     case getServer, restartServer, stopServer, memory
     case setServer(ServerSettings)
     case deleteModel(name: String)
@@ -35,10 +35,10 @@ public enum CoreCommand: Sendable, Equatable {
         case .stop(let id): set("stop", ["chat_id": id])
         case .renameChat(let id, let title): set("rename_chat", ["chat_id": id, "title": title])
         case .setWorkdir(let id, let path): set("set_workdir", ["chat_id": id, "path": path as Any? ?? NSNull()])
-        case .send(let id, let text, let model, let think, let engine):
-            set("send", ["chat_id": id, "text": text, "model": model, "think": think, "engine": engine])
-        case .retry(let id, let model, let think, let engine):
-            set("retry", ["chat_id": id, "model": model, "think": think, "engine": engine])
+        case .send(let id, let text, let model, let think):
+            set("send", ["chat_id": id, "text": text, "model": model, "think": think])
+        case .retry(let id, let model, let think):
+            set("retry", ["chat_id": id, "model": model, "think": think])
         case .getServer: set("get_server")
         case .restartServer: set("restart_server")
         case .stopServer: set("stop_server")

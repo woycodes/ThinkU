@@ -32,9 +32,9 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
 }
 
 @Test @MainActor func encodesSendWithSnakeCase() throws {
-    let data = CoreCommand.send(chatId: "a", text: "hi", model: "m", think: false, engine: "claude").json()
+    let data = CoreCommand.send(chatId: "a", text: "hi", model: "m", think: false).json()
     let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-    #expect(object["chat_id"] as? String == "a" && object["think"] as? Bool == false && object["engine"] as? String == "claude")
+    #expect(object["chat_id"] as? String == "a" && object["think"] as? Bool == false)
 }
 
 @Test @MainActor func deltasAppendToLastAssistantItem() throws {
@@ -87,7 +87,7 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
     s.send(text: "dua")
     #expect(s.items.map(\.kind) == [.user("halo")] && s.isRunning)
     #expect(sent.commands.filter { $0.contains("\"send\"") }.count == 1)
-    #expect(sent.commands.last!.contains("\"think\":true") && sent.commands.last!.contains("\"engine\":\"thinku\""))
+    #expect(sent.commands.last!.contains("\"think\":true"))
 }
 
 @Test @MainActor func busyErrorKeepsTurnAndPermission() throws {

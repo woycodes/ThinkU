@@ -10,33 +10,31 @@ struct ThoughtLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button { expanded.toggle() } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "sparkle").foregroundStyle(Theme.yellow)
-                        .symbolEffect(.pulse, isActive: live)
+                HStack(spacing: 9) {
+                    Image(systemName: "sparkles").symbolEffect(.pulse, isActive: live)
                     if live {
-                        Text(current).fontWeight(.medium)
+                        Text(current)
                         clock
                     } else {
                         Text(summary)
-                        Image(systemName: "chevron.right").font(.caption2)
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                             .rotationEffect(.degrees(expanded ? 90 : 0))
                     }
                 }
-                .contentShape(Rectangle())
+                .font(.system(size: 14, weight: .medium))
+                .padding(.vertical, 4).padding(.horizontal, 6)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(Ghost(radius: 8))
+            .padding(.leading, -6)
 
             if live || expanded {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 8) {
                     ForEach(trace.steps) { StepRow(step: $0, live: live) }
                 }
-                .padding(.leading, 6)
-                .overlay(alignment: .leading) { Rectangle().fill(Theme.border).frame(width: 1) }
-                .padding(.leading, 6)
             }
         }
-        .font(.callout)
-        .foregroundStyle(.secondary)
+        .font(.system(size: 13))
+        .foregroundStyle(Theme.muted)
     }
 
     private var open: Step? { trace.steps.last { $0.seconds == nil } }
@@ -59,7 +57,8 @@ struct ThoughtLine: View {
             let extra = running.map { context.date.timeIntervalSince($0.started) } ?? 0
             Text(Format.seconds(trace.seconds + max(0, extra))).monospacedDigit()
                 .padding(.horizontal, 8).padding(.vertical, 2)
-                .background(Theme.bubble, in: Capsule())
+                .font(.system(size: 12, weight: .medium))
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 7))
         }
     }
 }
@@ -108,9 +107,11 @@ private struct StepRow: View {
 
     @ViewBuilder private var mark: some View {
         if step.seconds == nil && live {
-            ProgressView().controlSize(.mini)
+            Circle().fill(Theme.muted).frame(width: 7, height: 7)
+                .phaseAnimator([1.0, 0.3]) { dot, opacity in dot.opacity(opacity) }
         } else {
-            Image(systemName: step.ok ? "checkmark" : "xmark").foregroundStyle(step.ok ? Theme.accent : .orange)
+            Image(systemName: step.ok ? "checkmark" : "xmark").font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(step.ok ? Theme.muted : Theme.warning)
         }
     }
 }
