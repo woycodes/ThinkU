@@ -47,7 +47,7 @@ fn parse(text: &str) -> Result<(String, String, String), String> {
 }
 
 /// Copies regular files and folders; symlinks are skipped so nothing outside is pulled in.
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -82,6 +82,10 @@ impl Skills {
     fn read(&self, name: &str) -> Option<(String, String, String)> {
         let text = std::fs::read_to_string(self.folder(name).ok()?.join("SKILL.md")).ok()?;
         parse(&text).ok()
+    }
+
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
     }
 
     pub fn list(&self) -> Vec<SkillInfo> {

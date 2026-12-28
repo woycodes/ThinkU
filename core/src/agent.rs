@@ -43,18 +43,18 @@ impl Ctx {
         let _ = self.events.send(event);
     }
 
-    fn fail(&self, chat_id: &str, code: &str, message: String) {
+    pub(crate) fn fail(&self, chat_id: &str, code: &str, message: String) {
         self.emit(Event::Error { chat_id: Some(chat_id.into()), code: code.into(), message });
     }
 
-    fn push(&self, chat: &mut Chat, message: Message) {
+    pub(crate) fn push(&self, chat: &mut Chat, message: Message) {
         chat.messages.push(message);
         if let Err(e) = self.store.save(chat) {
             self.fail(&chat.id, "warning", format!("Gagal menyimpan chat: {e}"));
         }
     }
 
-    fn done(&self, chat_id: &str, reason: &str) {
+    pub(crate) fn done(&self, chat_id: &str, reason: &str) {
         self.emit(Event::TurnDone { chat_id: chat_id.into(), reason: reason.into() });
     }
 

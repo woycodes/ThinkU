@@ -6,3 +6,4 @@ pub mod skills;
 pub mod agent;
 pub mod server;
 pub mod runner;
+pub mod claude;
