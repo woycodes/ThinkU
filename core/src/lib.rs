@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod mcp;
 pub mod ocd;
 pub mod ollama;
 pub mod protocol;

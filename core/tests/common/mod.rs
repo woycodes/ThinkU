@@ -31,7 +31,8 @@ impl Respond for Model {
         let user = messages.iter().rposition(|m| m["role"] == "user").unwrap();
         let prompt = text_of(&messages[user]);
         let result = messages[user..].iter().find(|m| m["role"] == "tool");
-        let ask = prompt.lines().find_map(|l| l.strip_prefix("TOOL "));
+        // A subagent's report quotes its own answer, which must not run again.
+        let ask = prompt.lines().find_map(|l| l.strip_prefix("TOOL ")).filter(|_| !prompt.contains("<background-result"));
         let (delta, finish) = match (ask, result) {
             (Some(ask), None) if body["tools"].as_array().is_some_and(|t| !t.is_empty()) => {
                 let (name, args) = ask.split_once(' ').unwrap();
@@ -55,7 +56,7 @@ pub async fn ollama() -> MockServer {
     let s = MockServer::start().await;
     Mock::given(method("POST")).and(path("/v1/chat/completions")).respond_with(Model).mount(&s).await;
     Mock::given(method("POST")).and(path("/api/show"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"capabilities":["tools","thinking"]}))).mount(&s).await;
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"capabilities":["tools","thinking","vision"]}))).mount(&s).await;
     Mock::given(method("GET")).and(path("/api/tags"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":[{"name":"m","size":1}]}))).mount(&s).await;
     s

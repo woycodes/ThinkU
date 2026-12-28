@@ -18,8 +18,8 @@ fn event_serializes_with_type() {
 fn store_roundtrip_sorted_newest_first() {
     let d = tempfile::tempdir().unwrap();
     let s = Store::new(d.path());
-    let mut a = s.create().unwrap();
-    let b = s.create().unwrap();
+    let mut a = s.create(None).unwrap();
+    let b = s.create(None).unwrap();
     assert_eq!(a.title, "Chat baru");
     a.messages.push(Message::user("Perbaiki parser yang rusak pada berkas utama proyek ini segera"));
     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -36,7 +36,7 @@ fn store_roundtrip_sorted_newest_first() {
 fn corrupt_chat_file_is_skipped() {
     let d = tempfile::tempdir().unwrap();
     let s = Store::new(d.path());
-    s.create().unwrap();
+    s.create(None).unwrap();
     std::fs::write(d.path().join("chats/x.json"), "{oops").unwrap();
     assert_eq!(s.list().len(), 1);
 }

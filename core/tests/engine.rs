@@ -225,7 +225,7 @@ async fn thinking_can_be_switched_off() {
     a.send(json!({"type":"send","chat_id":id,"text":"halo lagi","model":"m","think":false})).await;
     a.until("turn_done").await;
     let efforts: Vec<Value> = requests(&s).await.iter().map(|r| r["reasoning_effort"].clone()).collect();
-    assert_eq!(efforts, [Value::Null, json!("none")]);
+    assert_eq!(efforts, ["medium", "none"]);
 }
 
 #[tokio::test]

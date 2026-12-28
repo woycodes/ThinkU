@@ -1,6 +1,7 @@
 //! Runs the bundled `ocd` (opencode in Rust) and talks to its HTTP API.
 use crate::ollama::LineBuffer;
-use crate::protocol::{ModelInfo, SkillInfo};
+use crate::mcp;
+use crate::protocol::{Effort, ModelInfo, SkillInfo};
 use crate::skills::{copy_dir, Skills};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -65,14 +66,33 @@ fn find_rg(bundled: Option<PathBuf>) -> Option<PathBuf> {
     bundled.or_else(|| std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("rg")).find(|p| p.is_file()))
 }
 
-pub fn config(ollama_url: &str, models: &[ModelInfo], context: u32) -> String {
+/// PATH as the user's terminal has it; apps started from the Finder only get the system folders,
+/// where neither `npx` nor `python3` from Homebrew is found.
+async fn login_path() -> Option<String> {
+    static PATH: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
+    PATH.get_or_init(|| async {
+        let shell = std::env::var("SHELL").ok()?;
+        let mut command = Command::new(shell);
+        command.args(["-ilc", "printf '\\n<<%s>>' \"$PATH\""]).stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(5), command.output()).await.ok()?.ok()?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let path = text.rsplit_once("<<")?.1.split_once(">>")?.0.to_string();
+        (!path.is_empty()).then_some(path)
+    })
+    .await
+    .clone()
+}
+
+pub fn config(ollama_url: &str, models: &[ModelInfo], context: u32, servers: &mcp::Servers) -> String {
+    let mut variants = vec![json!({"id": "off", "body": {"reasoning_effort": "none"}})];
+    variants.extend(Effort::ALL.iter().map(|e| json!({"id": e.name(), "body": {"reasoning_effort": e.level()}})));
     let models: serde_json::Map<String, Value> = models
         .iter()
         .map(|m| {
             let model = json!({
                 "limit": {"context": context, "output": (context / 4).clamp(256, 8192)},
-                "capabilities": {"tools": m.supports_tools, "input": ["text"], "output": ["text"]},
-                "variants": [{"id": "off", "body": {"reasoning_effort": "none"}}],
+                "capabilities": {"tools": m.supports_tools, "input": if m.supports_vision { vec!["text", "image"] } else { vec!["text"] }, "output": ["text"]},
+                "variants": variants,
             });
             (m.name.clone(), model)
         })
@@ -84,6 +104,10 @@ pub fn config(ollama_url: &str, models: &[ModelInfo], context: u32) -> String {
             "settings": {"baseURL": format!("{ollama_url}/v1"), "provider": "ollama", "apiKey": "ollama"},
             "models": models,
         }},
+        "mcp": mcp::config(servers),
+        // Without a choice ocd would ask with a form of its own.
+        "websearch": {"provider": "exa"},
+        "experimental": {"subagent_depth": 1, "subagent_join": true},
     })
     .to_string()
 }
@@ -148,6 +172,10 @@ impl Ocd {
         std::fs::create_dir_all(self.dir.join("home")).map_err(fail)?;
         let password = uuid::Uuid::new_v4().to_string();
         let log = std::fs::File::create(self.dir.join("ocd.log")).map_err(fail)?;
+        // In a file, not in the environment: that is inherited by every command the agent runs.
+        let settings = self.dir.join("config/opencode/opencode.json");
+        std::fs::create_dir_all(self.dir.join("config/opencode")).map_err(fail)?;
+        write_private(&settings, &config).map_err(fail)?;
         let mut command = Command::new(&self.bin);
         // Keys or settings meant for another opencode must not reach this one.
         for (name, _) in std::env::vars_os() {
@@ -165,7 +193,6 @@ impl Ocd {
             .env("XDG_CACHE_HOME", self.dir.join("cache"))
             .env("OPENCODE_TEST_HOME", self.dir.join("home"))
             .env("OPENCODE_PASSWORD", &password)
-            .env("OPENCODE_CONFIG_CONTENT", &config)
             // Nothing from the work folder may change what ocd is allowed to do.
             .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
             .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
@@ -177,6 +204,9 @@ impl Ocd {
             .stderr(log)
             .process_group(0)
             .kill_on_drop(true);
+        if let Some(path) = login_path().await {
+            command.env("PATH", path);
+        }
         if let Some(rg) = &self.rg {
             command.env("OPENCODE_RIPGREP_PATH", rg);
         }
@@ -211,6 +241,15 @@ impl Ocd {
     pub async fn close(&self) {
         stop(self.state.lock().await.take()).await;
     }
+}
+
+/// Writes a file only this user can read.
+pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(text.as_bytes())
 }
 
 async fn stop(running: Option<Running>) {
@@ -261,6 +300,21 @@ impl Api {
 
     pub async fn post(&self, path: &str, body: Value) -> Result<Value, String> {
         self.send(reqwest::Method::POST, path, body).await
+    }
+
+    pub async fn delete(&self, path: &str) -> Result<Value, String> {
+        self.send(reqwest::Method::DELETE, path, Value::Null).await
+    }
+
+    pub async fn put(&self, path: &str, body: Value) -> Result<Value, String> {
+        self.send(reqwest::Method::PUT, path, body).await
+    }
+
+    /// The MCP servers as seen from `dir`, connecting them if needed.
+    pub async fn mcp(&self, dir: &Path) -> Result<Vec<Value>, String> {
+        let query = reqwest::Url::parse_with_params("http://x/api/mcp", [("location[directory]", dir.display().to_string())]).map_err(|e| e.to_string())?;
+        let found = self.get(&format!("/api/mcp?{}", query.query().unwrap_or_default())).await?;
+        Ok(found["data"].as_array().cloned().unwrap_or_default())
     }
 
     pub async fn get(&self, path: &str) -> Result<Value, String> {

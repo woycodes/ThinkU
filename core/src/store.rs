@@ -1,4 +1,5 @@
-use crate::protocol::ChatSummary;
+use crate::protocol::{ChatSummary, Upload};
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io;
@@ -44,9 +45,21 @@ pub struct Message {
     pub tool_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<Stats>,
+    /// What an edit changed, as a unified diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     /// How long the model spent thinking before this message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Attachment {
+    pub name: String,
+    pub mime: String,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -84,6 +97,7 @@ pub struct ToolFunction {
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    attachments: PathBuf,
 }
 
 fn now() -> u64 {
@@ -92,7 +106,7 @@ fn now() -> u64 {
 
 impl Store {
     pub fn new(data_dir: &Path) -> Self {
-        Store { dir: data_dir.join("chats") }
+        Store { dir: data_dir.join("chats"), attachments: data_dir.join("attachments") }
     }
 
     fn path(&self, id: &str) -> io::Result<PathBuf> {
@@ -111,7 +125,7 @@ impl Store {
             .filter_map(|e| {
                 let name = e.file_name().into_string().ok()?;
                 let chat = self.load(name.strip_suffix(".json")?).ok()?;
-                Some(ChatSummary { id: chat.id, title: chat.title, updated_at: chat.updated_at })
+                Some(ChatSummary { id: chat.id, title: chat.title, updated_at: chat.updated_at, workdir: chat.workdir })
             })
             .collect();
         out.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
@@ -140,12 +154,12 @@ impl Store {
         std::fs::rename(tmp, path)
     }
 
-    pub fn create(&self) -> io::Result<Chat> {
+    pub fn create(&self, workdir: Option<String>) -> io::Result<Chat> {
         let mut chat = Chat {
             id: uuid::Uuid::new_v4().to_string(),
             title: NEW_TITLE.into(),
             updated_at: 0,
-            workdir: None,
+            workdir,
             model: None,
             messages: vec![],
             session: None,
@@ -155,6 +169,29 @@ impl Store {
     }
 
     pub fn delete(&self, id: &str) -> io::Result<()> {
-        std::fs::remove_file(self.path(id)?)
+        std::fs::remove_file(self.path(id)?)?;
+        let _ = std::fs::remove_dir_all(self.attachments.join(id));
+        Ok(())
+    }
+
+    /// Keeps uploads next to the chat. Nothing is written unless every one is usable.
+    pub fn attach(&self, id: &str, files: &[Upload]) -> Result<Vec<Attachment>, String> {
+        self.path(id).map_err(|e| e.to_string())?;
+        let mut decoded = vec![];
+        for file in files {
+            if !["text/plain", "image/png", "image/jpeg"].contains(&file.mime.as_str()) {
+                return Err(format!("“{}” bukan gambar atau dokumen yang bisa dibaca.", file.name));
+            }
+            let bytes = base64::engine::general_purpose::STANDARD.decode(&file.data).map_err(|e| format!("“{}” rusak: {e}", file.name))?;
+            decoded.push((file, bytes));
+        }
+        let dir = self.attachments.join(id);
+        let write = |file: &Upload, bytes: Vec<u8>| -> io::Result<Attachment> {
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join(uuid::Uuid::new_v4().to_string());
+            std::fs::write(&path, bytes)?;
+            Ok(Attachment { name: file.name.clone(), mime: file.mime.clone(), path: path.display().to_string() })
+        };
+        decoded.into_iter().map(|(f, b)| write(f, b).map_err(|e| format!("Lampiran gagal disimpan: {e}"))).collect()
     }
 }

@@ -2,7 +2,8 @@ use crate::agent::{run_turn, Ctx, Pending};
 use crate::ocd::{self, Ocd};
 use crate::runner::{Runner, ServerSettings, Status};
 use crate::ollama::{Ollama, OllamaError};
-use crate::protocol::{Command, Event, ModelInfo};
+use crate::mcp;
+use crate::protocol::{Command, Effort, Event, McpInfo, ModelInfo};
 use crate::skills::Skills;
 use crate::store::{Chat, Message, Store};
 use serde_json::{json, Value};
@@ -55,9 +56,20 @@ impl Settings {
         all["server"] = json!(server);
         self.write(all)
     }
+    fn mcp(&self) -> mcp::Servers {
+        serde_json::from_value(self.read()["mcp"].clone()).unwrap_or_default()
+    }
+    fn change_mcp(&self, change: impl FnOnce(&mut mcp::Servers)) -> std::io::Result<()> {
+        let mut servers = self.mcp();
+        change(&mut servers);
+        let mut all = self.read();
+        all["mcp"] = json!(servers);
+        self.write(all)
+    }
     fn write(&self, all: Value) -> std::io::Result<()> {
         std::fs::create_dir_all(self.0.parent().unwrap_or(Path::new(".")))?;
-        std::fs::write(&self.0, all.to_string())
+        // MCP servers often come with keys.
+        ocd::write_private(&self.0, &all.to_string())
     }
 }
 
@@ -102,6 +114,21 @@ async fn send_models(ollama: Ollama, settings: Settings, context: u32, events: U
         }
         Err(e) => ollama_error(&events, None, e),
     }
+}
+
+/// `found` is what the engine says about them, once it was asked.
+fn mcp_infos(servers: &mcp::Servers, found: Option<&[Value]>) -> Vec<McpInfo> {
+    let info = |(name, server): (&String, &mcp::Server)| {
+        let state = found.and_then(|all| all.iter().find(|s| s["name"] == name.as_str())).map(|s| s["status"].clone()).unwrap_or_default();
+        let status = match (server.enabled, found) {
+            (false, _) => "disabled",
+            (_, None) => "checking",
+            _ => state["status"].as_str().unwrap_or("failed"),
+        };
+        let error = state["error"].as_str().unwrap_or_default().to_string();
+        McpInfo { name: name.clone(), target: server.target(), enabled: server.enabled, status: status.into(), error }
+    };
+    servers.iter().map(info).collect()
 }
 
 impl Server {
@@ -175,12 +202,57 @@ impl Server {
         result.is_ok()
     }
 
-    fn start_turn(&mut self, mut chat: Chat, model: String, think: bool) {
+    /// The servers as they are, then once more when the engine has tried to connect.
+    fn list_mcp(&self) {
+        let servers = self.settings.mcp();
+        self.emit(Event::Mcp { servers: mcp_infos(&servers, None) });
+        let Some(ocd) = self.ocd.clone().filter(|_| servers.values().any(|s| s.enabled)) else { return };
+        let (events, ollama, skills) = (self.events.clone(), self.ollama.clone(), self.skills.clone());
+        let (base, context) = (self.base(), self.server.context_length);
+        tokio::spawn(async move {
+            let models = ollama.list_models().await.unwrap_or_default();
+            let models: Vec<_> = models.into_iter().map(|m| ModelInfo { num_ctx: context, ..m }).collect();
+            let enabled: Vec<_> = skills.list().into_iter().filter(|s| s.enabled).collect();
+            let config = ocd::config(&base, &models, context, &servers);
+            let found = async {
+                let api = ocd.api(config, &skills, &enabled).await?;
+                let dir = ocd.no_folder().map_err(|e| e.to_string())?;
+                // Servers get 30 seconds to start; `npx` may have to download first.
+                for _ in 0..80 {
+                    let found = api.mcp(&dir).await?;
+                    if found.iter().all(|s| s["status"]["status"] != "pending") {
+                        return Ok(found);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                }
+                api.mcp(&dir).await
+            };
+            match found.await {
+                Ok(found) => drop(events.send(Event::Mcp { servers: mcp_infos(&servers, Some(&found)) })),
+                Err::<_, String>(e) => error(&events, None, "other", e),
+            }
+        });
+    }
+
+    fn change_mcp(&self, change: impl FnOnce(&mut mcp::Servers)) {
+        if let Err(e) = self.settings.change_mcp(change) {
+            error(&self.events, None, "other", format!("Gagal menyimpan setelan: {e}"));
+        }
+        self.list_mcp();
+    }
+
+    /// The address of the Ollama in use.
+    fn base(&self) -> String {
+        if self.runner.is_some() { url(&self.server) } else { self.external_url.clone() }
+    }
+
+    fn start_turn(&mut self, mut chat: Chat, model: String, think: bool, effort: Effort) {
         let Some(ocd) = self.ocd.clone() else {
             let message = "Mesin agent (ocd) tidak ada di dalam aplikasi ini. Bangun ulang dengan scripts/build-app.sh.";
             return error(&self.events, Some(chat.id), "other", message);
         };
         let cancel = CancellationToken::new();
+        let servers = self.settings.mcp();
         let mut ctx = Ctx {
             ollama: self.ollama.clone(),
             ocd,
@@ -190,13 +262,15 @@ impl Server {
             pending: self.pending.clone(),
             cancel: cancel.clone(),
             think,
+            effort,
+            mcp: servers.iter().filter(|(_, s)| s.enabled).map(|(n, _)| n.clone()).collect(),
             thought_anyway: Default::default(),
         };
         let settings = self.settings.clone();
         // Asking such a model not to think only mixes its thoughts into the answer.
         ctx.think |= settings.always_thinks(&model);
         let context = self.server.context_length;
-        let base = if self.runner.is_some() { url(&self.server) } else { self.external_url.clone() };
+        let base = self.base();
         let id = chat.id.clone();
         let task = tokio::spawn(async move {
             let models = tokio::select! {
@@ -209,7 +283,7 @@ impl Server {
             let models = models.map(|all| all.into_iter().map(|m| ModelInfo { num_ctx: context, ..m }).collect::<Vec<_>>());
             match models {
                 Ok(models) => match models.iter().find(|m| m.name == model) {
-                    Some(info) => run_turn(&ctx, &mut chat, info, ocd::config(&base, &models, context)).await,
+                    Some(info) => run_turn(&ctx, &mut chat, info, ocd::config(&base, &models, context, &servers)).await,
                     None => ollama_error(&ctx.events, Some(chat.id.clone()), OllamaError::ModelMissing),
                 },
                 Err(e) => ollama_error(&ctx.events, Some(chat.id.clone()), e),
@@ -261,7 +335,7 @@ impl Server {
                 });
             }
             Command::ListChats => self.chats(),
-            Command::NewChat => match self.store.create() {
+            Command::NewChat { workdir } => match self.store.create(workdir) {
                 Ok(chat) => {
                     self.emit(Event::Chat { chat });
                     self.chats();
@@ -293,21 +367,26 @@ impl Server {
                     chat.workdir = path;
                     self.save(&mut chat);
                     self.emit(Event::Chat { chat });
+                    self.chats();
                 }
             }
-            Command::Send { chat_id, text, model, think } => {
+            Command::Send { chat_id, text, model, think, effort, files } => {
                 if let Some(mut chat) = self.idle_chat(&chat_id) {
-                    chat.messages.push(Message::user(text));
+                    let attachments = match self.store.attach(&chat_id, &files) {
+                        Ok(kept) => kept,
+                        Err(e) => return error(&self.events, Some(chat_id), "other", e),
+                    };
+                    chat.messages.push(Message { attachments, ..Message::user(text) });
                     chat.model = Some(model.clone());
                     if self.save(&mut chat) {
                         self.chats();
-                        self.start_turn(chat, model, think);
+                        self.start_turn(chat, model, think, effort);
                     }
                 }
             }
-            Command::Retry { chat_id, model, think } => {
+            Command::Retry { chat_id, model, think, effort } => {
                 if let Some(chat) = self.idle_chat(&chat_id) {
-                    self.start_turn(chat, model, think);
+                    self.start_turn(chat, model, think, effort);
                 }
             }
             Command::Stop { chat_id } => {
@@ -320,6 +399,17 @@ impl Server {
                     let _ = tx.send(allow);
                 }
             }
+            Command::ListMcp => self.list_mcp(),
+            Command::AddMcp { text } => match mcp::parse(&text) {
+                Ok(new) => self.change_mcp(|all| all.extend(new)),
+                Err(e) => error(&self.events, None, "mcp", e),
+            },
+            Command::SetMcpEnabled { name, enabled } => self.change_mcp(|all| {
+                if let Some(server) = all.get_mut(&name) {
+                    server.enabled = enabled;
+                }
+            }),
+            Command::DeleteMcp { name } => self.change_mcp(|all| drop(all.remove(&name))),
             Command::GetServer => self.report_server().await,
             Command::SetServer { settings } => {
                 let mut next = settings.checked();

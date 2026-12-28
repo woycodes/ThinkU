@@ -50,7 +50,7 @@ async fn a_missing_engine_explains_itself() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config { data_dir: dir.path().to_path_buf(), ollama_url: Some(s.uri()), ..Default::default() };
     let store = thinku_core::store::Store::new(dir.path());
-    let id = store.create().unwrap().id;
+    let id = store.create(None).unwrap().id;
     let line = format!("{}\n", json!({"type":"send","chat_id":id,"text":"h","model":"m"}));
     let (mine, theirs) = tokio::io::duplex(1 << 16);
     run(tokio::io::BufReader::new(std::io::Cursor::new(line.into_bytes())), theirs, cfg).await;

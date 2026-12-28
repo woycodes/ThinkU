@@ -116,7 +116,9 @@ impl Ollama {
             name: name.to_string(),
             size_bytes: 0,
             supports_tools: has("tools"),
-            supports_thinking: has("thinking"), always_thinks: false,
+            supports_thinking: has("thinking"),
+            supports_vision: has("vision"),
+            always_thinks: false,
             num_ctx: 0,
         })
     }
