@@ -12,6 +12,10 @@ public struct Step: Identifiable, Equatable, Sendable {
     public var started = Date.distantPast
     public var ok = true
     public var callId = ""
+    /// Goes on while the agent does other things, like a subagent.
+    public var background = false
+    /// What an edit changed.
+    public var patch: String?
 }
 
 /// The work done between two pieces of answer text.
@@ -25,7 +29,7 @@ public struct Trace: Equatable, Sendable {
 
 public struct ChatItem: Identifiable, Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
-        case user(String)
+        case user(text: String, files: [Attachment])
         case trace(Trace)
         case answer(text: String, stats: Stats?)
     }
@@ -49,6 +53,8 @@ public struct PullProgress: Equatable, Sendable {
     public let completed, total: Int64
 }
 
+public enum PanelTab: String, CaseIterable, Sendable { case artifacts, changes, files }
+
 @Observable @MainActor
 public final class AppState {
     public private(set) var chats: [ChatSummary] = []
@@ -63,6 +69,14 @@ public final class AppState {
     public private(set) var lastStats: Stats?
     public private(set) var totalTokens = (input: 0, output: 0)
     public var think = true
+    public var effort = Effort.medium
+    /// Whether the agent's thinking and steps are shown in the chat.
+    public var showsProcess = true
+    public var draftFiles: [Attachment] = []
+    public private(set) var mcp: [MCPServer] = []
+    /// What the panel beside the chat shows; `nil` hides it.
+    public var panel: PanelTab?
+    public var artifactId: String?
     var now: () -> Date = Date.init
     private var cardShown = Date.distantPast
     public var errorBanner: Banner?
@@ -82,11 +96,60 @@ public final class AppState {
     public func isRunning(_ chatId: String) -> Bool { running.contains(chatId) }
     public var currentModel: ModelInfo? { models.first { $0.name == selectedModel } }
 
+    /// Pictures are waiting to be sent to a model that cannot see them.
+    public var blindToImages: Bool { draftFiles.contains(where: \.isImage) && currentModel?.supportsVision != true }
+
+    public var artifacts: [Artifact] {
+        let answers = items.compactMap { if case .answer(let text, _) = $0.kind { text } else { nil } }
+        return answers.enumerated().flatMap { Artifact.find(in: $1, answer: $0) }
+    }
+
+    /// The one chosen, or else the newest.
+    public var artifact: Artifact? {
+        let all = artifacts
+        return all.first { $0.id == artifactId } ?? all.last
+    }
+
+    /// Edits in this chat, newest first.
+    public var changes: [FileChange] {
+        let steps = items.flatMap { if case .trace(let trace) = $0.kind { trace.steps } else { [Step]() } }
+        return steps.compactMap(\.patch).flatMap(FileChange.parse).reversed()
+    }
+
+    public func show(_ artifact: Artifact) {
+        artifactId = artifact.id
+        panel = .artifacts
+    }
+
+    /// Which answer of the chat an item is, for naming its artifacts.
+    public func answerNumber(_ item: ChatItem) -> Int {
+        items.prefix { $0.id != item.id }.count { if case .answer = $0.kind { true } else { false } }
+    }
+
+    public func attach(_ urls: [URL]) async {
+        for url in urls {
+            await attach { try Attachment.load(url) }
+        }
+    }
+
+    public func attach(picture: Data) async {
+        await attach { try Attachment.paste(picture) }
+    }
+
+    private func attach(_ load: @escaping @Sendable () throws -> Attachment) async {
+        // Large PDFs take a while.
+        switch await Task.detached(operation: { Result(catching: load) }).value {
+        case .success(let file): draftFiles.append(file)
+        case .failure(let error): errorBanner = Banner(chatId: nil, code: "attachment", message: error.localizedDescription)
+        }
+    }
+
     public func command(_ command: CoreCommand) { transmit(command) }
 
     public func start() {
         transmit(.listModels)
         transmit(.listSkills)
+        transmit(.listMCP)
         transmit(.listChats)
         transmit(.getServer)
     }
@@ -101,12 +164,15 @@ public final class AppState {
     }
 
     public func send(text: String) {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let chat = currentChat, let model = selectedModel, !isRunning, !text.isEmpty else { return }
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = typed.isEmpty && !draftFiles.isEmpty ? "Jelaskan lampiran ini." : typed
+        guard let chat = currentChat, let model = selectedModel, !isRunning, !text.isEmpty, !blindToImages else { return }
+        let files = draftFiles
+        draftFiles = []
         errorBanner = nil
-        items.append(ChatItem(kind: .user(text)))
+        items.append(ChatItem(kind: .user(text: text, files: files)))
         running.insert(chat.id)
-        transmit(.send(chatId: chat.id, text: text, model: model, think: think))
+        transmit(.send(chatId: chat.id, text: text, model: model, think: think, effort: effort, files: files))
     }
 
     public func retry() {
@@ -118,7 +184,7 @@ public final class AppState {
         }
         running.insert(chat.id)
         transmit(.listModels)
-        transmit(.retry(chatId: chat.id, model: model, think: think))
+        transmit(.retry(chatId: chat.id, model: model, think: think, effort: effort))
     }
 
     public func stop() {
@@ -152,11 +218,12 @@ public final class AppState {
                 items = []
                 lastStats = nil
                 totalTokens = (0, 0)
-                transmit(list.first.map { .openChat(chatId: $0.id) } ?? .newChat)
+                transmit(list.first.map { .openChat(chatId: $0.id) } ?? .newChat(workdir: nil))
             }
         case .chat(let chat):
             if currentChat?.id != chat.id {
                 errorBanner = nil
+                artifactId = nil
                 if let model = chat.model, models.contains(where: { $0.name == model }) { selectedModel = model }
             }
             currentChat = chat
@@ -175,7 +242,9 @@ public final class AppState {
             guard id == currentChat?.id else { return }
             if kind == .thinking {
                 if openStep?.kind != .thinking { begin(Step(kind: .thinking, label: "Berpikir")) }
-                updateTrace { trace in trace.steps[trace.steps.count - 1].detail += delta }
+                updateTrace { trace in
+                    if let i = trace.steps.lastIndex(where: { $0.kind == .thinking }) { trace.steps[i].detail += delta }
+                }
             } else {
                 closeSteps()
                 if case .answer(let text, let stats) = items.last?.kind {
@@ -184,30 +253,32 @@ public final class AppState {
                     items.append(ChatItem(kind: .answer(text: delta, stats: nil)))
                 }
             }
-        case .toolStart(let id, let callId, let summary):
+        case .toolStart(let id, let callId, let name, let summary):
             guard id == currentChat?.id else { return }
             // Several calls of one reply run one after another, so earlier steps are over.
             closeSteps()
             var step = Step(kind: .tool, label: summary)
             step.callId = callId
+            step.background = name == "subagent"
             begin(step)
         case .permissionRequest(let permission):
             permissions[permission.chatId] = permission
             cardShown = now()
             if permission.chatId == currentChat?.id { begin(Step(kind: .permission, label: "Menunggu izin"), closingOthers: false) }
-        case .toolEnd(let id, let callId, let ok, let output):
+        case .toolProgress(let id, let callId, let line):
+            guard id == currentChat?.id else { return }
+            updateStep(callId) { $0.detail += ($0.detail.isEmpty ? "" : "\n") + line }
+        case .mcp(let list):
+            mcp = list
+        case .toolEnd(let id, let callId, let ok, let output, let patch):
             permissions[id] = nil
             guard id == currentChat?.id else { return }
-            updateTrace { trace in
-                end(&trace) { $0.kind == .permission }
-                let index = trace.steps.firstIndex { $0.kind == .tool && $0.callId == callId }
-                    ?? trace.steps.firstIndex { $0.kind == .tool && $0.seconds == nil }
-                guard let index else { return }
-                trace.steps[index].detail = output
-                trace.steps[index].ok = ok
-                if trace.steps[index].seconds == nil {
-                    trace.steps[index].seconds = now().timeIntervalSince(trace.steps[index].started)
-                }
+            updateTrace { trace in end(&trace) { $0.kind == .permission } }
+            updateStep(callId) { step in
+                step.detail = output
+                step.ok = ok
+                step.patch = patch
+                if step.seconds == nil { step.seconds = now().timeIntervalSince(step.started) }
             }
         case .stats(let id, let stats):
             guard id == currentChat?.id else { return }
@@ -225,8 +296,12 @@ public final class AppState {
             loaded = models
         case .turnDone(let id, let reason):
             finish(id)
+            if reason == "done", id == currentChat?.id, case .answer(let text, _) = items.last?.kind,
+               let page = Artifact.find(in: text, answer: answerNumber(items[items.count - 1])).last(where: \.canPreview) {
+                show(page)
+            }
             if reason == "step_limit", id == currentChat?.id {
-                errorBanner = Banner(chatId: id, code: "step_limit", message: "Batas 25 langkah tercapai. Kirim pesan untuk melanjutkan.")
+                errorBanner = Banner(chatId: id, code: "step_limit", message: "Batas langkah untuk effort \(effort.title) tercapai. Kirim pesan untuk melanjutkan, atau naikkan effort.")
             }
             if stale.remove(id) != nil, id == currentChat?.id { transmit(.openChat(chatId: id)) }
         case .error(let id, let code, let message):
@@ -242,12 +317,17 @@ public final class AppState {
     private func finish(_ id: String) {
         running.remove(id)
         permissions[id] = nil
-        if id == currentChat?.id { closeSteps() }
+        guard id == currentChat?.id else { return }
+        for i in items.indices {
+            guard case .trace(var trace) = items[i].kind, !trace.finished else { continue }
+            end(&trace) { _ in true }
+            items[i].kind = .trace(trace)
+        }
     }
 
     private var openStep: Step? {
         guard case .trace(let trace) = items.last?.kind else { return nil }
-        return trace.steps.last { $0.seconds == nil }
+        return trace.steps.last { $0.seconds == nil && !$0.background }
     }
 
     /// Changes the trace at the end of the conversation, if it ends with one.
@@ -257,6 +337,19 @@ public final class AppState {
         items[items.count - 1].kind = .trace(trace)
     }
 
+    /// Changes the step of a call, wherever it is by now; without a match, the running one.
+    private func updateStep(_ callId: String, _ change: (inout Step) -> Void) {
+        for matches in [{ (s: Step) in s.callId == callId }, { (s: Step) in s.seconds == nil }] {
+            for i in items.indices.reversed() {
+                guard case .trace(var trace) = items[i].kind,
+                      let step = trace.steps.lastIndex(where: { $0.kind == .tool && matches($0) }) else { continue }
+                change(&trace.steps[step])
+                items[i].kind = .trace(trace)
+                return
+            }
+        }
+    }
+
     private func end(_ trace: inout Trace, where matches: (Step) -> Bool) {
         for i in trace.steps.indices where trace.steps[i].seconds == nil && matches(trace.steps[i]) {
             trace.steps[i].seconds = now().timeIntervalSince(trace.steps[i].started)
@@ -264,7 +357,7 @@ public final class AppState {
     }
 
     private func closeSteps() {
-        updateTrace { trace in end(&trace) { _ in true } }
+        updateTrace { trace in end(&trace) { !$0.background } }
     }
 
     private func begin(_ step: Step, closingOthers: Bool = true) {
@@ -290,7 +383,7 @@ public final class AppState {
             switch message.role {
             case "user":
                 flush()
-                items.append(ChatItem(kind: .user(message.content)))
+                items.append(ChatItem(kind: .user(text: message.content, files: message.attachments ?? [])))
             case "assistant":
                 if let thinking = message.thinking, !thinking.isEmpty {
                     var step = Step(kind: .thinking, label: "Berpikir", detail: thinking)
@@ -304,12 +397,15 @@ public final class AppState {
                 for call in message.toolCalls ?? [] {
                     open.append(trace.steps.count)
                     let label = [call.function.name, call.function.target].compactMap { $0 }.joined(separator: " ")
-                    trace.steps.append(Step(kind: .tool, label: label, started: now()))
+                    var step = Step(kind: .tool, label: label, started: now())
+                    step.background = call.function.name == "subagent"
+                    trace.steps.append(step)
                 }
             case "tool":
                 if open.isEmpty { break }
                 let i = open.removeFirst()
                 trace.steps[i].detail = message.content
+                trace.steps[i].patch = message.patch
                 trace.steps[i].seconds = 0
             default:
                 break

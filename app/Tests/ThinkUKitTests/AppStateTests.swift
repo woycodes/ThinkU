@@ -32,9 +32,9 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
 }
 
 @Test @MainActor func encodesSendWithSnakeCase() throws {
-    let data = CoreCommand.send(chatId: "a", text: "hi", model: "m", think: false).json()
+    let data = CoreCommand.send(chatId: "a", text: "hi", model: "m", think: false, effort: .extra, files: []).json()
     let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-    #expect(object["chat_id"] as? String == "a" && object["think"] as? Bool == false)
+    #expect(object["chat_id"] as? String == "a" && object["think"] as? Bool == false && object["effort"] as? String == "extra")
 }
 
 @Test @MainActor func deltasAppendToLastAssistantItem() throws {
@@ -85,7 +85,7 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
     s.apply(try event(#"{"type":"models","models":[{"name":"m","size_bytes":1,"supports_tools":true,"supports_thinking":false,"num_ctx":1}]}"#))
     s.send(text: "  halo  ")
     s.send(text: "dua")
-    #expect(s.items.map(\.kind) == [.user("halo")] && s.isRunning)
+    #expect(s.items.map(\.kind) == [.user(text: "halo", files: [])] && s.isRunning)
     #expect(sent.commands.filter { $0.contains("\"send\"") }.count == 1)
     #expect(sent.commands.last!.contains("\"think\":true"))
 }

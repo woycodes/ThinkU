@@ -21,8 +21,8 @@ private final class Offscreen: NSWindow {
         MainActor.assumeIsolated { sent.commands.append(line) }
     }
     let now = Int(Date().timeIntervalSince1970 * 1000)
-    let chats = [("c0", 0), ("c1", 1), ("c2", 86_400_000), ("c3", 432_000_000)]
-        .map { "{\"id\":\"\($0.0)\",\"title\":\"Chat \($0.0)\",\"updated_at\":\(now - $0.1)}" }.joined(separator: ",")
+    let chats = [("c0", "null"), ("c1", "\"/kerja/web\""), ("c2", "null"), ("c3", "\"/kerja/api\"")]
+        .map { "{\"id\":\"\($0.0)\",\"title\":\"Chat \($0.0)\",\"updated_at\":\(now),\"workdir\":\($0.1)}" }.joined(separator: ",")
     state.apply(try CoreEvent.decode(Data("{\"type\":\"chats\",\"chats\":[\(chats)]}".utf8)))
     state.apply(try CoreEvent.decode(Data("{\"type\":\"chat\",\"chat\":{\"id\":\"\(current)\",\"title\":\"x\",\"updated_at\":\(now),\"messages\":[]}}".utf8)))
     sent.commands = []

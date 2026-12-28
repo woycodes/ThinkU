@@ -21,6 +21,8 @@ final class Session {
         }
         state.selectedModel = UserDefaults.standard.string(forKey: "model")
         state.think = UserDefaults.standard.object(forKey: "think") as? Bool ?? true
+        state.effort = UserDefaults.standard.string(forKey: "effort").flatMap(Effort.init) ?? .medium
+        state.showsProcess = UserDefaults.standard.object(forKey: "showsProcess") as? Bool ?? true
         self.client = client
         self.state = state
         if client.launch() {
@@ -50,36 +52,65 @@ struct ThinkUApp: App {
         Window("ThinkU", id: "main") {
             RootView()
                 .environment(session.state)
-                .frame(minWidth: 760, minHeight: 480)
+                .frame(minWidth: 820, minHeight: 480)
                 .tint(Theme.ink)
                 .onChange(of: session.state.selectedModel) { _, model in
                     UserDefaults.standard.set(model, forKey: "model")
                 }
                 .onChange(of: session.state.think) { _, think in UserDefaults.standard.set(think, forKey: "think") }
+                .onChange(of: session.state.effort) { _, effort in UserDefaults.standard.set(effort.rawValue, forKey: "effort") }
+                .onChange(of: session.state.showsProcess) { _, shows in UserDefaults.standard.set(shows, forKey: "showsProcess") }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1100, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Chat baru") { session.state.command(.newChat) }.keyboardShortcut("n")
+                Button("Chat baru") { session.state.command(.newChat(workdir: nil)) }.keyboardShortcut("n")
             }
         }
     }
 }
 
 struct RootView: View {
+    @Environment(AppState.self) private var state
+    @AppStorage("panelWidth") private var panelWidth = 460.0
+    /// Width when the current drag began.
+    @State private var dragged: Double?
     @State private var showSettings = false
     @AppStorage("sidebar") private var showSidebar = true
 
     var body: some View {
-        HStack(spacing: 0) {
-            if showSidebar {
-                Sidebar(showSettings: $showSettings).frame(width: 260)
-                Rectangle().fill(Theme.border).frame(width: 1)
+        GeometryReader { window in
+            // The chat keeps enough room to read and type.
+            let room = window.size.width - (showSidebar ? 261 : 0) - 380
+            HStack(spacing: 0) {
+                if showSidebar {
+                    Sidebar(showSettings: $showSettings).frame(width: 260)
+                    Rectangle().fill(Theme.border).frame(width: 1)
+                }
+                ChatView(showSettings: $showSettings, showSidebar: $showSidebar)
+                if state.panel != nil {
+                    divider
+                    SidePanel().frame(width: max(280, min(panelWidth, room)))
+                }
             }
-            ChatView(showSettings: $showSettings, showSidebar: $showSidebar)
         }
         .ignoresSafeArea()
         .sheet(isPresented: $showSettings) { SettingsView() }
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Theme.border).frame(width: 1)
+            .overlay { Color.clear.frame(width: 9).contentShape(Rectangle())
+                .pointerStyle(.columnResize)
+                .gesture(DragGesture(coordinateSpace: .global)
+                    .onChanged { drag in
+                        let start = dragged ?? panelWidth
+                        dragged = start
+                        panelWidth = min(max(280, start - drag.translation.width), 1200)
+                    }
+                    .onEnded { _ in dragged = nil })
+            }
+            .zIndex(1)
     }
 }

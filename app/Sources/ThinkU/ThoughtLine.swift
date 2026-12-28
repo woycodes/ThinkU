@@ -5,11 +5,15 @@ import ThinkUKit
 struct ThoughtLine: View {
     let trace: Trace
     let live: Bool
-    @State private var expanded = false
+    @Environment(AppState.self) private var state
+    /// Set once the user opened or closed it themself.
+    @State private var chosen: Bool?
+
+    private var expanded: Bool { chosen ?? (live && state.showsProcess) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button { expanded.toggle() } label: {
+            Button { chosen = !expanded } label: {
                 HStack(spacing: 9) {
                     Image(systemName: "sparkles").symbolEffect(.pulse, isActive: live)
                     if live {
@@ -17,19 +21,20 @@ struct ThoughtLine: View {
                         clock
                     } else {
                         Text(summary)
-                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-                            .rotationEffect(.degrees(expanded ? 90 : 0))
                     }
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .font(.system(size: 14, weight: .medium))
                 .padding(.vertical, 4).padding(.horizontal, 6)
             }
             .buttonStyle(Ghost(radius: 8))
             .padding(.leading, -6)
+            .help(expanded ? "Sembunyikan proses" : "Tampilkan proses")
 
-            if live || expanded {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(trace.steps) { StepRow(step: $0, live: live) }
+            if expanded {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(trace.steps) { StepRow(step: $0, live: live, last: $0.id == trace.steps.last?.id) }
                 }
             }
         }
@@ -66,6 +71,7 @@ struct ThoughtLine: View {
 private struct StepRow: View {
     let step: Step
     let live: Bool
+    let last: Bool
     @State private var expanded = false
 
     var body: some View {
@@ -99,10 +105,15 @@ private struct StepRow: View {
                 .padding(.leading, 20)
             }
         }
+        .padding(.bottom, last ? 0 : 12)
+        // Joins this step's mark to the next one's.
+        .background(alignment: .topLeading) {
+            if !last { Rectangle().fill(Theme.line).frame(width: 1).padding(.top, 19).padding(.bottom, 1).padding(.leading, 6.5) }
+        }
     }
 
     private var showsDetail: Bool {
-        !step.detail.isEmpty && (expanded || (live && step.kind == .thinking && step.seconds == nil))
+        !step.detail.isEmpty && (expanded || (live && step.seconds == nil && (step.kind == .thinking || step.background)))
     }
 
     @ViewBuilder private var mark: some View {

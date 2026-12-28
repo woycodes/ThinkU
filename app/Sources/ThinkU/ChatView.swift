@@ -41,6 +41,10 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background)
+        .dropDestination(for: URL.self) { urls, _ in
+            Task { await state.attach(urls) }
+            return !urls.isEmpty
+        }
     }
 
     private var header: some View {
@@ -54,6 +58,13 @@ struct ChatView: View {
             .accessibilityLabel("Riwayat")
             Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1)
             Spacer()
+            Button { state.panel = state.panel == nil ? .artifacts : nil } label: {
+                Image(systemName: "sidebar.right").foregroundStyle(Theme.muted).frame(width: 30, height: 28)
+            }
+            .buttonStyle(Ghost(filled: state.panel != nil, radius: 8))
+            .keyboardShortcut("\\", modifiers: [.command, .shift])
+            .help("Panel kode, perubahan, dan file")
+            .accessibilityLabel("Panel kode")
         }
         // Leaves room for the window buttons when the sidebar is away.
         .padding(.leading, showSidebar ? 14 : 84)
@@ -89,7 +100,9 @@ struct PermissionCard: View {
         case "read_file": "Izinkan membaca file ini?"
         case "search_files": "Izinkan mencari di folder ini? Hasilnya bisa memuat isi .env atau file di luar folder."
         case "external_directory": "Izinkan mengakses di luar folder kerja?"
-        case "web": "Izinkan mengakses internet?"
+        case "web": "Izinkan membuka alamat ini?"
+        case "web_search": "Izinkan mencari di web? Kata kunci ini dikirim ke Exa."
+        case "mcp": "Izinkan memakai alat MCP ini?"
         default: "Izinkan “\(permission.name)”?"
         }
     }

@@ -1,13 +1,21 @@
 import Foundation
 
+/// How hard the model should try.
+public enum Effort: String, CaseIterable, Sendable {
+    case low, medium, high, extra, max
+    public var title: String { rawValue.capitalized }
+}
+
 public enum CoreCommand: Sendable, Equatable {
-    case listModels, listChats, newChat, listSkills
+    case listModels, listChats, listSkills, listMCP
+    case newChat(workdir: String?)
     case pullModel(name: String)
     case openChat(chatId: String), deleteChat(chatId: String), stop(chatId: String)
     case renameChat(chatId: String, title: String)
     case setWorkdir(chatId: String, path: String?)
-    case send(chatId: String, text: String, model: String, think: Bool)
-    case retry(chatId: String, model: String, think: Bool)
+    case send(chatId: String, text: String, model: String, think: Bool, effort: Effort, files: [Attachment])
+    case retry(chatId: String, model: String, think: Bool, effort: Effort)
+    case addMCP(json: String), setMCPEnabled(name: String, enabled: Bool), deleteMCP(name: String)
     case getServer, restartServer, stopServer, memory
     case setServer(ServerSettings)
     case deleteModel(name: String)
@@ -25,7 +33,11 @@ public enum CoreCommand: Sendable, Equatable {
         switch self {
         case .listModels: set("list_models")
         case .listChats: set("list_chats")
-        case .newChat: set("new_chat")
+        case .newChat(let folder): set("new_chat", ["workdir": folder as Any? ?? NSNull()])
+        case .listMCP: set("list_mcp")
+        case .addMCP(let json): set("add_mcp", ["text": json])
+        case .setMCPEnabled(let name, let enabled): set("set_mcp_enabled", ["name": name, "enabled": enabled])
+        case .deleteMCP(let name): set("delete_mcp", ["name": name])
         case .listSkills: set("list_skills")
         case .pullModel(let name): set("pull_model", ["name": name])
         case .openChat(let id): set("open_chat", ["chat_id": id])
@@ -33,10 +45,11 @@ public enum CoreCommand: Sendable, Equatable {
         case .stop(let id): set("stop", ["chat_id": id])
         case .renameChat(let id, let title): set("rename_chat", ["chat_id": id, "title": title])
         case .setWorkdir(let id, let path): set("set_workdir", ["chat_id": id, "path": path as Any? ?? NSNull()])
-        case .send(let id, let text, let model, let think):
-            set("send", ["chat_id": id, "text": text, "model": model, "think": think])
-        case .retry(let id, let model, let think):
-            set("retry", ["chat_id": id, "model": model, "think": think])
+        case .send(let id, let text, let model, let think, let effort, let files):
+            set("send", ["chat_id": id, "text": text, "model": model, "think": think, "effort": effort.rawValue,
+                         "files": files.map { ["name": $0.name, "mime": $0.mime, "data": $0.data?.base64EncodedString() ?? ""] }])
+        case .retry(let id, let model, let think, let effort):
+            set("retry", ["chat_id": id, "model": model, "think": think, "effort": effort.rawValue])
         case .getServer: set("get_server")
         case .restartServer: set("restart_server")
         case .stopServer: set("stop_server")
@@ -62,6 +75,7 @@ public struct ModelInfo: Decodable, Sendable, Equatable, Identifiable {
     public let sizeBytes: Int64
     public let supportsTools: Bool
     public let supportsThinking: Bool
+    public let supportsVision: Bool?
     public let alwaysThinks: Bool?
     public let numCtx: Int
     public var id: String { name }
@@ -71,6 +85,45 @@ public struct ChatSummary: Decodable, Sendable, Equatable, Identifiable {
     public let id: String
     public let title: String
     public let updatedAt: Int64
+    public let workdir: String?
+}
+
+public struct MCPServer: Decodable, Sendable, Equatable, Identifiable {
+    public let name, target, status, error: String
+    public let enabled: Bool
+    public var id: String { name }
+
+    /// The form's fields as the JSON other apps use. `secrets` has one `KEY=value` or `Header: value` per line.
+    public static func json(name: String, target: String, secrets: String) -> String {
+        let target = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let web = target.hasPrefix("http://") || target.hasPrefix("https://")
+        let pairs = secrets.split(whereSeparator: \.isNewline).compactMap { line -> (String, String)? in
+            guard let cut = line.firstIndex(of: web ? ":" : "=") else { return nil }
+            func trim(_ s: Substring) -> String { s.trimmingCharacters(in: .whitespaces) }
+            return (trim(line[..<cut]), trim(line[line.index(after: cut)...]))
+        }
+        let values = Dictionary(pairs) { $1 }
+        let words = split(target)
+        let server: [String: Any] = web ? ["url": target, "headers": values]
+            : ["command": words.first ?? "", "args": Array(words.dropFirst()), "env": values]
+        let data = try? JSONSerialization.data(withJSONObject: ["mcpServers": [name.trimmingCharacters(in: .whitespaces): server]])
+        return String(decoding: data ?? Data(), as: UTF8.self)
+    }
+
+    /// Words of a command line; quotes keep spaces.
+    private static func split(_ line: String) -> [String] {
+        var words: [String] = []
+        var word: String?
+        var quote: Character?
+        for c in line {
+            if c == quote { quote = nil }
+            else if quote == nil, c == "\"" || c == "'" { quote = c; word = word ?? "" }
+            else if quote == nil, c.isWhitespace { if let done = word { words.append(done) }; word = nil }
+            else { word = (word ?? "") + String(c) }
+        }
+        if let word { words.append(word) }
+        return words
+    }
 }
 
 public struct SkillInfo: Decodable, Sendable, Equatable, Identifiable {
@@ -128,6 +181,8 @@ public struct Message: Decodable, Sendable {
     public let toolName: String?
     public let stats: Stats?
     public let thinkingMs: Int?
+    public let patch: String?
+    public let attachments: [Attachment]?
 }
 
 public struct ToolCall: Decodable, Sendable {
@@ -136,13 +191,13 @@ public struct ToolCall: Decodable, Sendable {
         /// The first telling argument, for the one-line label.
         public let target: String?
         enum Keys: String, CodingKey { case name, arguments }
-        enum Argument: String, CodingKey { case path, command, pattern, url, id, name }
+        enum Argument: String, CodingKey { case path, command, pattern, url, query, description, id, name }
 
         public init(from decoder: Decoder) throws {
             let box = try decoder.container(keyedBy: Keys.self)
             name = try box.decode(String.self, forKey: .name)
             let args = try? box.nestedContainer(keyedBy: Argument.self, forKey: .arguments)
-            target = [Argument.command, .pattern, .path, .url, .id, .name].lazy.compactMap { try? args?.decode(String.self, forKey: $0) }.first
+            target = [Argument.command, .pattern, .path, .url, .query, .description, .id, .name].lazy.compactMap { try? args?.decode(String.self, forKey: $0) }.first
         }
     }
     public let function: Function
@@ -157,9 +212,11 @@ public enum CoreEvent: Sendable {
     case chat(Chat)
     case skills([SkillInfo])
     case delta(chatId: String, kind: DeltaKind, text: String)
-    case toolStart(chatId: String, callId: String, summary: String)
+    case toolStart(chatId: String, callId: String, name: String, summary: String)
     case permissionRequest(Permission)
-    case toolEnd(chatId: String, callId: String, ok: Bool, output: String)
+    case toolProgress(chatId: String, callId: String, line: String)
+    case toolEnd(chatId: String, callId: String, ok: Bool, output: String, patch: String?)
+    case mcp([MCPServer])
     case turnDone(chatId: String, reason: String)
     case reload(chatId: String)
     case error(chatId: String?, code: String, message: String)
@@ -170,8 +227,8 @@ public enum CoreEvent: Sendable {
 
     private struct Envelope: Decodable {
         let type: String
-        let chats: [ChatSummary]?, chat: Chat?, skills: [SkillInfo]?
-        let name, status, chatId, text, callId, summary, requestId, detail, output, reason, code, message: String?
+        let chats: [ChatSummary]?, chat: Chat?, skills: [SkillInfo]?, servers: [MCPServer]?
+        let name, status, chatId, text, callId, summary, requestId, detail, line, patch, output, reason, code, message: String?
         let kind: DeltaKind?
         let completed, total: Int64?
         let ok: Bool?
@@ -201,10 +258,12 @@ public enum CoreEvent: Sendable {
         case "chat": return .chat(try need(e.chat))
         case "skills": return .skills(try need(e.skills))
         case "delta": return .delta(chatId: try need(e.chatId), kind: try need(e.kind), text: try need(e.text))
-        case "tool_start": return .toolStart(chatId: try need(e.chatId), callId: try need(e.callId), summary: try need(e.summary))
+        case "tool_start": return .toolStart(chatId: try need(e.chatId), callId: try need(e.callId), name: try need(e.name), summary: try need(e.summary))
         case "permission_request":
             return .permissionRequest(Permission(chatId: try need(e.chatId), requestId: try need(e.requestId), name: try need(e.name), detail: try need(e.detail)))
-        case "tool_end": return .toolEnd(chatId: try need(e.chatId), callId: try need(e.callId), ok: try need(e.ok), output: try need(e.output))
+        case "tool_end": return .toolEnd(chatId: try need(e.chatId), callId: try need(e.callId), ok: try need(e.ok), output: try need(e.output), patch: e.patch)
+        case "tool_progress": return .toolProgress(chatId: try need(e.chatId), callId: try need(e.callId), line: try need(e.line))
+        case "mcp": return .mcp(try need(e.servers))
         case "reload": return .reload(chatId: try need(e.chatId))
         case "turn_done": return .turnDone(chatId: try need(e.chatId), reason: try need(e.reason))
         case "error": return .error(chatId: e.chatId, code: try need(e.code), message: try need(e.message))

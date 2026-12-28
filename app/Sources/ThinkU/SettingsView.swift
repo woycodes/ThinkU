@@ -16,6 +16,7 @@ struct SettingsView: View {
                 Tab("Server", systemImage: "server.rack") { ServerSettingsView(draft: $draft) }
                 Tab("Model", systemImage: "cpu") { ModelSettingsView() }
                 Tab("Skill", systemImage: "wand.and.stars") { SkillSettingsView() }
+                Tab("MCP", systemImage: "puzzlepiece.extension") { MCPSettingsView() }
             }
             HStack {
                 if let banner = state.errorBanner { Text(banner.message).foregroundStyle(Theme.warning).lineLimit(2) }

@@ -21,6 +21,11 @@ enum Theme {
     static let muted = dynamic(0x6E6E76, 0x8E8E95)
     static let yellow = dynamic(0xE5A800, 0xFFCC1A)
     static let warning = dynamic(0xC2410C, 0xFB923C)
+    static let added = dynamic(0x15803D, 0x4ADE80)
+    static let removed = dynamic(0xB91C1C, 0xF87171)
+    static let codeKeyword = dynamic(0x7C3AED, 0xC4A7FF)
+    static let codeString = dynamic(0x15803D, 0x9BD8A5)
+    static let codeNumber = dynamic(0xB45309, 0xF5C272)
     static let width: CGFloat = 740
 }
 

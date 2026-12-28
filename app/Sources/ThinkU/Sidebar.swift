@@ -3,7 +3,7 @@ import ThinkUKit
 
 private let rowHeight: CGFloat = 36
 
-/// Chat history as a branched menu: sections hang off a trunk and a bright line traces to the open chat.
+/// Chat history as a branched menu: work folders on a trunk, their chats on branches, and a bright line to the open chat.
 struct Sidebar: View {
     @Environment(AppState.self) private var state
     @Binding var showSettings: Bool
@@ -14,13 +14,11 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            row("Chat baru", icon: "square.and.pencil") { state.command(.newChat) }
+            row("Chat baru", icon: "square.and.pencil") { state.command(.newChat(workdir: nil)) }
                 .padding(.top, 40)
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(groups, id: \.name) { group in
-                        section(group.name, group.chats)
-                    }
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(ChatFolder.group(state.chats)) { section($0) }
                 }
                 .padding(.top, 12)
                 .padding(.horizontal, 10)
@@ -41,25 +39,35 @@ struct Sidebar: View {
         }
     }
 
-    private func section(_ name: String, _ chats: [ChatSummary]) -> some View {
-        let open = !collapsed.contains(name)
+    private func section(_ folder: ChatFolder) -> some View {
+        let chats = folder.chats
+        let open = !collapsed.contains(folder.id)
         let selected = chats.firstIndex { $0.id == state.currentChat?.id }
         return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.snappy(duration: 0.25)) { collapsed.formSymmetricDifference([name]) }
-            } label: {
-                HStack {
-                    Text(name).font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(selected == nil ? Theme.muted : Theme.ink)
-                    Spacer()
-                    Image(systemName: "chevron.up").font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.muted)
-                        .rotationEffect(.degrees(open ? 0 : 180))
+            HStack(spacing: 2) {
+                Button {
+                    withAnimation(.snappy(duration: 0.25)) { collapsed.formSymmetricDifference([folder.id]) }
+                } label: {
+                    HStack {
+                        Text(folder.name).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                            .foregroundStyle(selected == nil ? Theme.muted : Theme.ink)
+                        Spacer()
+                        Image(systemName: "chevron.up").font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .rotationEffect(.degrees(open ? 0 : 180))
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 30)
                 }
-                .padding(.horizontal, 8)
-                .frame(height: 30)
+                .buttonStyle(Ghost(radius: 8))
+                .help(folder.path ?? "Chat yang belum memakai folder kerja")
+                Button { state.command(.newChat(workdir: folder.path)) } label: {
+                    Image(systemName: "plus").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.muted).frame(width: 26, height: 26)
+                }
+                .buttonStyle(Ghost(radius: 7))
+                .help("Chat baru di \(folder.name)")
+                .accessibilityLabel("Chat baru di \(folder.name)")
             }
-            .buttonStyle(Ghost(radius: 8))
 
             if open {
                 VStack(spacing: 0) {
@@ -82,6 +90,12 @@ struct Sidebar: View {
                 }
             }
         }
+        .padding(.leading, 8).padding(.bottom, 10)
+        // The trunk all folders hang from, lit beside the one in use.
+        .background(alignment: .topLeading) {
+            Rectangle().fill(Theme.line).frame(width: 1.2)
+            if selected != nil { Capsule().fill(Theme.ink).frame(width: 2, height: 18).offset(x: -0.4, y: 6) }
+        }
     }
 
     private func item(_ chat: ChatSummary, selected: Bool) -> some View {
@@ -89,7 +103,6 @@ struct Sidebar: View {
             if chat.id != state.currentChat?.id { state.command(.openChat(chatId: chat.id)) }
         } label: {
             HStack(spacing: 9) {
-                Image(systemName: "bubble.left").font(.system(size: 12))
                 Text(chat.title).font(.system(size: 13)).lineLimit(1)
                 Spacer(minLength: 0)
                 if state.isRunning(chat.id) { ProgressView().controlSize(.mini) }
@@ -106,18 +119,6 @@ struct Sidebar: View {
             Button("Hapus…", role: .destructive) { deleting = chat }
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private var groups: [(name: String, chats: [ChatSummary])] {
-        let calendar = Calendar.current
-        func name(_ chat: ChatSummary) -> String {
-            let date = Date(timeIntervalSince1970: Double(chat.updatedAt) / 1000)
-            return calendar.isDateInToday(date) ? "Hari ini" : calendar.isDateInYesterday(date) ? "Kemarin" : "Sebelumnya"
-        }
-        return ["Hari ini", "Kemarin", "Sebelumnya"].compactMap { group in
-            let chats = state.chats.filter { name($0) == group }
-            return chats.isEmpty ? nil : (group, chats)
-        }
     }
 
     private func row(_ label: String, icon: String, action: @escaping () -> Void) -> some View {

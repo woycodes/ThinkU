@@ -18,17 +18,20 @@ struct PromptBar: View {
     @State private var choosingExtra = false
     @State private var choosingModel = false
     @State private var addingModel = false
+    @State private var choosingEffort = false
+    @State private var pasteMonitor: Any?
     @FocusState private var focused: Bool
 
     var body: some View {
         VStack(spacing: 8) {
             if !suggestions.isEmpty { suggestionList }
             VStack(alignment: .leading, spacing: 12) {
+                if !state.draftFiles.isEmpty { files }
                 editor
                 HStack(spacing: 4) {
                     plusButton
                     modelButton
-                    thinkButton
+                    effortButton
                     folderChip
                     Spacer()
                     RAMRing().padding(.trailing, 6)
@@ -37,12 +40,50 @@ struct PromptBar: View {
             }
             .padding(14)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22))
-            .overlay(RoundedRectangle(cornerRadius: 22).stroke(Theme.border))
         }
         .foregroundStyle(Theme.ink)
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            watchPaste()
+        }
+        .onDisappear { pasteMonitor.map(NSEvent.removeMonitor) }
         .sheet(isPresented: $addingModel) { AddModelView() }
         .task(id: draft) { await refreshSuggestions() }
+    }
+
+    private var files: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(state.draftFiles) { file in
+                        AttachmentChip(file: file) { state.draftFiles.removeAll { $0 == file } }
+                    }
+                }
+            }
+            .scrollIndicators(.never)
+            if state.blindToImages {
+                Text("\(state.selectedModel ?? "Model ini") tidak bisa melihat gambar. Pilih model bertanda “gambar”.")
+                    .font(.system(size: 12)).foregroundStyle(Theme.warning)
+            }
+        }
+    }
+
+    /// The text editor only takes text, so pictures and files on the clipboard are caught before it.
+    private func watchPaste() {
+        guard pasteMonitor == nil else { return }
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard focused, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  event.charactersIgnoringModifiers == "v" else { return event }
+            let board = NSPasteboard.general
+            let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+            if !urls.isEmpty {
+                Task { await state.attach(urls) }
+                return nil
+            }
+            guard board.string(forType: .string) == nil, let picture = board.data(forType: .png) ?? board.data(forType: .tiff) else { return event }
+            Task { await state.attach(picture: picture) }
+            return nil
+        }
     }
 
     private var editor: some View {
@@ -147,10 +188,11 @@ struct PromptBar: View {
             Image(systemName: "plus").font(.system(size: 15)).frame(width: 34, height: 34)
         }
         .buttonStyle(Ghost(filled: true))
-        .help("Folder kerja dan skill")
+        .help("Lampiran, folder kerja, dan skill")
         .accessibilityLabel("Tambah")
         .popover(isPresented: $choosingExtra, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 2) {
+                option("Lampirkan gambar atau dokumen…", icon: "paperclip") { choosingExtra = false; chooseFiles() }
                 option("Pilih folder kerja…", icon: "folder") { choosingExtra = false; chooseFolder() }
                     .disabled(state.isRunning)
                 ForEach(state.skills.filter(\.enabled)) { skill in
@@ -197,23 +239,43 @@ struct PromptBar: View {
     private func tags(_ model: ModelInfo) -> String {
         var tags = [ByteCountFormatter.string(fromByteCount: model.sizeBytes, countStyle: .file)]
         if model.supportsThinking { tags.append("berpikir") }
+        if model.supportsVision == true { tags.append("gambar") }
         tags.append(model.supportsTools ? "tools" : "hanya chat")
         return tags.joined(separator: " · ")
     }
 
-    private var thinkButton: some View {
+    private var effortButton: some View {
+        @Bindable var state = state
         let locked = state.currentModel?.alwaysThinks == true
-        let on = locked || (state.think && state.currentModel?.supportsThinking != false)
-        return Button { state.think.toggle() } label: {
-            Label("Berpikir", systemImage: "sparkles")
-                .font(.system(size: 13))
-                .foregroundStyle(on ? Theme.ink : Theme.muted)
-                .chip()
+        let thinks = state.currentModel?.supportsThinking != false
+        return Button { choosingEffort.toggle() } label: {
+            Text(state.effort.title).font(.system(size: 13)).foregroundStyle(Theme.muted).chip()
         }
-        .buttonStyle(Ghost(filled: on))
-        .disabled(locked || state.currentModel?.supportsThinking == false)
-        .help(locked ? "Model ini selalu berpikir, tidak bisa dimatikan." : on ? "Mode berpikir aktif. Matikan agar jawaban lebih cepat." : "Mode berpikir mati")
-        .accessibilityValue(on ? "aktif" : "mati")
+        .buttonStyle(Ghost())
+        .help("Seberapa keras AI bekerja")
+        .accessibilityLabel("Effort")
+        .accessibilityValue(state.effort.title)
+        .popover(isPresented: $choosingEffort, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Effort.allCases, id: \.self) { effort in
+                    option(effort.title, detail: effort.detail, checked: state.effort == effort) {
+                        state.effort = effort
+                        choosingEffort = false
+                    }
+                }
+                Divider().padding(.vertical, 4)
+                Group {
+                    Toggle("Berpikir sebelum menjawab", isOn: locked ? .constant(true) : thinks ? $state.think : .constant(false))
+                        .disabled(locked || !thinks)
+                        .help(locked ? "Model ini selalu berpikir." : thinks ? "Matikan agar jawaban lebih cepat." : "Model ini tidak bisa berpikir.")
+                    Toggle("Tampilkan proses berpikir", isOn: $state.showsProcess)
+                }
+                .toggleStyle(Switch())
+                .padding(.horizontal, 10).frame(height: 32)
+            }
+            .padding(8)
+            .frame(width: 290)
+        }
     }
 
     @ViewBuilder private var folderChip: some View {
@@ -243,16 +305,26 @@ struct PromptBar: View {
                 Button(action: send) { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)).frame(width: 34, height: 34) }
                     .help("Kirim")
                     .accessibilityLabel("Kirim")
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.selectedModel == nil)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && state.draftFiles.isEmpty || state.selectedModel == nil || state.blindToImages)
             }
         }
         .buttonStyle(Solid())
     }
 
     private func send() {
-        guard !state.isRunning, state.selectedModel != nil, state.currentChat != nil else { return }
+        guard !state.isRunning, state.selectedModel != nil, state.currentChat != nil, !state.blindToImages else { return }
         state.send(text: draft)
         draft = ""
+    }
+
+    private func chooseFiles() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Lampirkan"
+        if panel.runModal() == .OK {
+            let urls = panel.urls
+            Task { await state.attach(urls) }
+        }
     }
 
     private func chooseFolder() {
@@ -298,5 +370,28 @@ struct AddModelView: View {
     private func pull() {
         let name = name.trimmingCharacters(in: .whitespaces)
         if !name.isEmpty, state.pull == nil { state.command(.pullModel(name: name)) }
+    }
+}
+
+private extension Effort {
+    var detail: String {
+        switch self {
+        case .low: "Cepat dan singkat, sampai 10 langkah"
+        case .medium: "Seimbang, sampai 25 langkah"
+        case .high: "Teliti, sampai 50 langkah"
+        case .extra: "Mendalam, sampai 100 langkah"
+        case .max: "Usaha penuh, sampai 200 langkah"
+        }
+    }
+}
+
+/// A switch at the right edge of its row.
+private struct Switch: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label
+            Spacer()
+            Toggle(isOn: configuration.$isOn) { configuration.label }.labelsHidden().toggleStyle(.switch).controlSize(.mini).tint(Theme.muted)
+        }
     }
 }
