@@ -222,6 +222,11 @@ impl Ollama {
         Ok(body["models"].as_array().cloned().unwrap_or_default())
     }
 
+    pub async fn delete(&self, name: &str) -> Result<(), OllamaError> {
+        let res = self.http.delete(self.url("/api/delete")).json(&json!({ "model": name })).send().await?;
+        Self::check(res).await.map(drop)
+    }
+
     pub async fn pull(&self, name: &str, mut on_progress: impl FnMut(&str, u64, u64)) -> Result<(), OllamaError> {
         self.stream("/api/pull", &json!({ "model": name, "stream": true }), |v| {
             on_progress(v["status"].as_str().unwrap_or(""), v["completed"].as_u64().unwrap_or(0), v["total"].as_u64().unwrap_or(0));

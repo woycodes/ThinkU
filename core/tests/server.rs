@@ -18,7 +18,7 @@ fn start(url: &str) -> App {
     let dir = tempfile::tempdir().unwrap();
     let (mine, theirs) = tokio::io::duplex(1 << 16);
     let (read, write) = tokio::io::split(theirs);
-    let cfg = Config { data_dir: dir.path().to_path_buf(), ollama_url: url.into() };
+    let cfg = Config { data_dir: dir.path().to_path_buf(), ollama_url: Some(url.into()), ..Default::default() };
     let core = tokio::spawn(run(BufReader::new(read), write, cfg));
     let (read, input) = tokio::io::split(mine);
     App { dir, input, output: BufReader::new(read).lines(), core }
@@ -102,4 +102,44 @@ async fn eof_exits() {
     a.send(json!({"type":"send","chat_id":id,"text":"satu","model":"m"})).await;
     a.input.shutdown().await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), a.core).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn server_settings_are_reported_saved_and_clamped() {
+    let s = server(text("x")).await;
+    let mut a = start(&s.uri());
+    a.send(json!({"type":"get_server"})).await;
+    let first = a.until("server").await;
+    assert_eq!(first["settings"]["port"], 11434);
+    assert_eq!(first["status"], "external");
+    let mut settings = first["settings"].clone();
+    settings["num_parallel"] = json!(99);
+    settings["keep_alive"] = json!("1h");
+    a.send(json!({"type":"set_server","settings":settings})).await;
+    let saved = a.until("server").await["settings"].clone();
+    assert_eq!((saved["num_parallel"].as_u64(), saved["keep_alive"].as_str()), (Some(16), Some("1h")));
+    assert!(std::fs::read_to_string(a.dir.path().join("settings.json")).unwrap().contains("1h"));
+}
+
+#[tokio::test]
+async fn memory_and_model_delete() {
+    let s = server(text("x")).await;
+    Mock::given(method("GET")).and(path("/api/ps"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":[{"name":"m","size":10,"size_vram":8,"context_length":4096}]})))
+        .mount(&s).await;
+    Mock::given(method("DELETE")).and(path("/api/delete")).respond_with(ResponseTemplate::new(200)).expect(1).mount(&s).await;
+    let mut a = start(&s.uri());
+    a.send(json!({"type":"memory"})).await;
+    assert_eq!(a.until("memory").await["models"][0]["size_vram"], 8);
+    a.send(json!({"type":"delete_model","name":"m"})).await;
+    a.until("models").await;
+}
+
+#[tokio::test]
+async fn claude_engine_without_the_binary_explains_itself() {
+    let s = server(text("x")).await;
+    let mut a = start(&s.uri());
+    let id = a.new_chat().await;
+    a.send(json!({"type":"send","chat_id":id,"text":"h","model":"m","engine":"claude"})).await;
+    assert!(a.until("error").await["message"].as_str().unwrap().contains("Claude Code"));
 }

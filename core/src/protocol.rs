@@ -1,3 +1,4 @@
+use crate::runner::{ServerSettings, Status};
 use crate::store::{Chat, Stats};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +37,12 @@ pub enum Command {
     InstallSkill { path: String },
     SetSkillEnabled { name: String, enabled: bool },
     DeleteSkill { name: String },
+    GetServer,
+    SetServer { settings: ServerSettings },
+    RestartServer,
+    StopServer,
+    DeleteModel { name: String },
+    Memory,
 }
 
 fn yes() -> bool {
@@ -61,6 +68,8 @@ pub enum Event {
     TurnDone { chat_id: String, reason: String },
     Phase { chat_id: String, phase: String },
     Stats { chat_id: String, stats: Stats },
+    Server { status: Status, version: String, log: String, settings: ServerSettings },
+    Memory { models: Vec<LoadedModel> },
     Error {
         #[serde(skip_serializing_if = "Option::is_none")]
         chat_id: Option<String>,
@@ -83,6 +92,17 @@ pub struct ModelInfo {
     pub supports_tools: bool,
     pub supports_thinking: bool,
     pub num_ctx: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LoadedModel {
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub size_vram: u64,
+    #[serde(default)]
+    pub context_length: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
