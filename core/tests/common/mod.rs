@@ -76,11 +76,26 @@ pub struct App {
     pub seen: Vec<Value>,
 }
 
+pub fn rg_bin() -> PathBuf {
+    let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../toolchains/rg/bin/rg");
+    assert!(bin.is_file(), "ripgrep belum dibangun: {}", bin.display());
+    bin
+}
+
 pub fn start(url: &str) -> App {
+    launch(url, None)
+}
+
+/// With the search tools the app has when ripgrep is bundled.
+pub fn start_searching(url: &str) -> App {
+    launch(url, Some(rg_bin()))
+}
+
+fn launch(url: &str, rg_bin: Option<PathBuf>) -> App {
     let dir = tempfile::tempdir().unwrap();
     let (mine, theirs) = tokio::io::duplex(1 << 20);
     let (read, write) = tokio::io::split(theirs);
-    let cfg = Config { data_dir: dir.path().to_path_buf(), ollama_url: Some(url.into()), ocd_bin: Some(ocd_bin()), ..Default::default() };
+    let cfg = Config { data_dir: dir.path().to_path_buf(), ollama_url: Some(url.into()), ocd_bin: Some(ocd_bin()), rg_bin, ..Default::default() };
     let core = tokio::spawn(run(BufReader::new(read), write, cfg));
     let (read, input) = tokio::io::split(mine);
     App { dir, work: tempfile::tempdir().unwrap(), input, output: BufReader::new(read).lines(), core, seen: vec![] }
@@ -97,6 +112,17 @@ impl App {
             let v: Value = serde_json::from_str(&line).unwrap();
             self.seen.push(v.clone());
             if v["type"] == kind {
+                return v;
+            }
+        }
+    }
+    pub async fn until_any(&mut self, kinds: &[&str]) -> Value {
+        loop {
+            let line = tokio::time::timeout(Duration::from_secs(30), self.output.next_line()).await
+                .unwrap_or_else(|_| panic!("tidak ada {kinds:?}: {:?}", self.seen)).unwrap().unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            self.seen.push(v.clone());
+            if kinds.iter().any(|k| v["type"] == *k) {
                 return v;
             }
         }

@@ -18,7 +18,10 @@ Diminta 29 Desember 2026. Pilihan pengguna: `sphinxid/ocd`, opencode saja.
   Jawaban selalu `once` atau `reject` (dengan pesan, agar model lanjut), tidak pernah `always`.
 - ocd memeriksa path dari teksnya saja: symlink yang keluar dari folder kerja didaftar saat giliran mulai
   dan minta izin saat dibaca.
-- Tanpa ripgrep, `grep` dan `glob` dimatikan supaya ocd tidak mengunduhnya sendiri.
+- ripgrep 16.0.0 dibawa di dalam app. Tanpanya `grep` dan `glob` dimatikan supaya ocd tidak mengunduhnya sendiri.
+- Izin `grep` dan `glob` dinilai dari pola, bukan file, jadi berlaku untuk seluruh folder: `grep` minta izin
+  kalau ada file `.env` (selain `.env.example`), keduanya minta izin kalau ada symlink ke luar atau isi folder
+  lebih dari 200.000 file.
 - Tanpa folder kerja: tidak ada tool file maupun perintah.
 - Skill ditulis ulang ke config ocd hanya berisi nama, deskripsi, dan isi (tanpa frontmatter lain).
 - Stop dan keluar mematikan seluruh proses turunan.

@@ -283,18 +283,42 @@ impl Api {
     }
 }
 
-/// Symlinks inside `dir` that lead out of it; ocd checks paths by their text only.
-pub fn links_out(dir: &Path) -> Vec<String> {
-    let Ok(root) = dir.canonicalize() else { return vec![] };
-    ignore::WalkBuilder::new(&root)
-        .standard_filters(false)
-        .follow_links(false)
-        .build()
-        .take(200_000)
-        .flatten()
-        .filter(|e| e.path_is_symlink())
-        // A broken link is treated as leading out too.
-        .filter(|e| e.path().canonicalize().map_or(true, |target| !target.starts_with(&root)))
-        .filter_map(|e| Some(e.path().strip_prefix(&root).ok()?.to_string_lossy().into_owned()))
-        .collect()
+const MAX_SCANNED: usize = 200_000;
+
+/// What in a work folder a tool could reach although reading it directly would ask.
+#[derive(Debug, Default)]
+pub struct Risks {
+    /// Symlinks that lead out of the folder; ocd checks paths by their text only.
+    pub links: Vec<String>,
+    /// Files such as `.env`, which a text search would print without a question.
+    pub secrets: bool,
+    /// Too many files to be sure about either.
+    pub unsure: bool,
+}
+
+/// The same names as the `read` rules that ask.
+fn is_secret(name: &str) -> bool {
+    (name.ends_with(".env") || name.contains(".env.")) && !name.ends_with(".env.example")
+}
+
+pub fn scan(dir: &Path) -> Risks {
+    let mut risks = Risks::default();
+    let Ok(root) = dir.canonicalize() else { return Risks { unsure: true, ..risks } };
+    let walk = ignore::WalkBuilder::new(&root).standard_filters(false).follow_links(false).build();
+    for (count, entry) in walk.flatten().enumerate() {
+        if count == MAX_SCANNED {
+            risks.unsure = true;
+            break;
+        }
+        if entry.path_is_symlink() {
+            // A broken link is treated as leading out too.
+            if entry.path().canonicalize().map_or(true, |target| !target.starts_with(&root)) {
+                if let Ok(link) = entry.path().strip_prefix(&root) {
+                    risks.links.push(link.to_string_lossy().into_owned());
+                }
+            }
+        }
+        risks.secrets |= is_secret(&entry.file_name().to_string_lossy()) && !entry.path().is_dir();
+    }
+    risks
 }

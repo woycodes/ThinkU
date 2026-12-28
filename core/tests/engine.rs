@@ -243,3 +243,63 @@ async fn times_count_the_model_not_the_person() {
     assert!(total < 1500, "waktu menunggu izin ikut terhitung: {stats}");
     a.until("turn_done").await;
 }
+
+/// Sends one search and says whether it asked first, with what the model was given.
+async fn search(a: &mut App, chat: &str, name: &str, args: Value) -> (bool, String) {
+    a.say(chat, &tool(name, args)).await;
+    let mut asked = false;
+    loop {
+        let event = a.until_any(&["permission_request", "turn_done"]).await;
+        if event["type"] == "turn_done" {
+            break;
+        }
+        asked = true;
+        a.answer(&event, false).await;
+    }
+    let output = a.seen.iter().rev().find(|e| e["type"] == "tool_end").map_or("", |e| e["output"].as_str().unwrap_or(""));
+    (asked, output.to_string())
+}
+
+#[tokio::test]
+async fn searching_the_folder_needs_no_question_and_downloads_nothing() {
+    let s = ollama().await;
+    let mut a = start_searching(&s.uri());
+    std::fs::write(a.work.path().join("catatan.txt"), "ada jarum di sini\n").unwrap();
+    let id = a.chat_in_folder().await;
+    let (asked, output) = search(&mut a, &id, "grep", json!({"pattern": "jarum"})).await;
+    assert!(!asked && output.contains("catatan.txt"), "{asked} {output}");
+    let (asked, output) = search(&mut a, &id, "glob", json!({"pattern": "*.txt"})).await;
+    assert!(!asked && output.contains("catatan.txt"), "{asked} {output}");
+    let cache = a.dir.path().join("ocd/cache/opencode/bin");
+    assert_eq!(std::fs::read_dir(cache).map_or(0, |d| d.count()), 0);
+}
+
+#[tokio::test]
+async fn searching_asks_when_it_could_show_secrets_or_leave_the_folder() {
+    let s = ollama().await;
+    for secret in [".env", "sub/.env.local", "tautan"] {
+        let mut a = start_searching(&s.uri());
+        let path = a.work.path().join(secret);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if secret == "tautan" {
+            std::os::unix::fs::symlink("/usr/share", &path).unwrap();
+        } else {
+            std::fs::write(&path, "KUNCI=rahasia\n").unwrap();
+        }
+        let id = a.chat_in_folder().await;
+        let (asked, output) = search(&mut a, &id, "grep", json!({"pattern": "KUNCI"})).await;
+        assert!(asked && !output.contains("rahasia"), "{secret}: {asked} {output}");
+        let card = a.seen.iter().find(|e| e["type"] == "permission_request").unwrap();
+        assert_eq!(card["name"], "search_files");
+    }
+}
+
+#[tokio::test]
+async fn an_example_env_file_does_not_make_search_ask() {
+    let s = ollama().await;
+    let mut a = start_searching(&s.uri());
+    std::fs::write(a.work.path().join(".env.example"), "KUNCI=\n").unwrap();
+    let id = a.chat_in_folder().await;
+    let (asked, output) = search(&mut a, &id, "grep", json!({"pattern": "KUNCI"})).await;
+    assert!(!asked && output.contains(".env.example"), "{asked} {output}");
+}

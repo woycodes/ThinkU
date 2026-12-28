@@ -1,5 +1,5 @@
 //! One turn of a chat, run by ocd and translated into our events and history.
-use crate::ocd::{links_out, Api, Ocd};
+use crate::ocd::{scan, Api, Ocd};
 use crate::ollama::{split_leak, Ollama};
 use crate::protocol::{DeltaKind, Event, ModelInfo};
 use crate::skills::Skills;
@@ -59,16 +59,17 @@ fn rules(folder: Option<&str>, skills: &[String], searches: bool) -> Vec<Value> 
     let mut rules = vec![rule("*", "*", "deny"), rule("webfetch", "*", "ask"), rule("websearch", "*", "ask")];
     rules.extend(skills.iter().map(|s| rule("skill", s, "allow")));
     let Some(folder) = folder else { return rules };
-    let links = links_out(folder.as_ref());
+    let risks = scan(folder.as_ref());
     rules.push(rule("read", "*", "allow"));
     rules.extend([rule("read", "*.env", "ask"), rule("read", "*.env.*", "ask"), rule("read", "*.env.example", "allow")]);
-    for link in &links {
+    for link in &risks.links {
         rules.extend([rule("read", link, "ask"), rule("read", &format!("{link}/*"), "ask")]);
     }
     if searches {
-        // Their resource is the pattern, so a link leading out cannot be told apart by path.
-        let effect = if links.is_empty() { "allow" } else { "ask" };
-        rules.extend([rule("grep", "*", effect), rule("glob", "*", effect)]);
+        // Their resource is the pattern, not the files, so the whole tool asks or none of it does.
+        let leaves = !risks.links.is_empty() || risks.unsure;
+        let effect = |ask: bool| if ask { "ask" } else { "allow" };
+        rules.extend([rule("grep", "*", effect(leaves || risks.secrets)), rule("glob", "*", effect(leaves))]);
     }
     for action in ["edit", "shell", "external_directory"] {
         rules.push(rule(action, "*", "ask"));
@@ -360,6 +361,7 @@ impl Run<'_> {
             "webfetch" | "websearch" => ("web", input["url"].as_str().or(input["query"].as_str()).map(str::to_string).unwrap_or(resources)),
             "external_directory" => ("external_directory", format!("{resources}\n\n{}", self.target(&input))),
             "read" => ("read_file", resources),
+            "grep" | "glob" => ("search_files", resources),
             other => (other, resources),
         };
         let (tx, rx) = oneshot::channel();

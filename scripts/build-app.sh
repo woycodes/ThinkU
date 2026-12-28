@@ -51,17 +51,18 @@ done
 cp assets/OLLAMA_LICENSE "$out/Resources/ollama/LICENSE"
 cp "$ocd_src/target/release/ocd" "$out/Resources/ocd/ocd"
 cp "$ocd_src/LICENSE" "$out/Resources/ocd/LICENSE"
-# ripgrep is optional; without it the agent has no file search tools and nothing is downloaded.
-rg_src="${THINKU_RG_PATH:-${root:h}/toolchains/rg/bin/rg}"
-if [[ -x "$rg_src" ]]; then
-  mkdir -p "$out/Resources/rg"
-  cp "$rg_src" "$out/Resources/rg/rg"
-fi
+# ripgrep (MIT) does the file searches; ocd would otherwise download its own.
+rg_dir="${THINKU_RG_DIR:-${root:h}/toolchains/rg}"
+[[ -x "$rg_dir/bin/rg" ]] || { echo "ripgrep belum dibangun: cargo install ripgrep --version 16.0.0 --locked --root $rg_dir"; exit 1; }
+mkdir -p "$out/Resources/rg"
+cp "$rg_dir/bin/rg" "$out/Resources/rg/rg"
+cp "$rg_dir/LICENSE-MIT" "$out/Resources/rg/LICENSE"
 # Models stay outside the app, so rebuilding never deletes them.
 models="${THINKU_MODELS_DIR:-$([[ -d "$tools/models" ]] && echo "$tools/models" || echo "$HOME/.ollama/models")}"
 printf '{"models_dir":"%s"}\n' "$models" > "$out/Resources/defaults.json"
 
 codesign --force --sign - "$out/MacOS/thinku-core"
 codesign --force --sign - "$out/Resources/ocd/ocd"
+codesign --force --sign - "$out/Resources/rg/rg"
 codesign --force --sign - "$root/build/ThinkU.app"
 echo "Selesai: $root/build/ThinkU.app"
