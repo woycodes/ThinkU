@@ -38,23 +38,30 @@ cat > "$out/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 
-# Ollama (MIT) and the installed Claude Code CLI travel inside the app.
-# The result is for personal use: Claude Code is proprietary and must not be passed on.
+# Ollama and ocd (opencode in Rust), both MIT, travel inside the app.
 tools="${root:h}/toolchains/ollama"
 ollama_src="${THINKU_OLLAMA_DIR:-$tools}"
-claude_src="${THINKU_CLAUDE_PATH:-$(command -v claude || echo "$HOME/.local/bin/claude")}"
+ocd_src="${THINKU_OCD_DIR:-${root:h}/toolchains/ocd-src}"
 [[ -x "$ollama_src/ollama" ]] || { echo "Ollama tidak ada di $ollama_src"; exit 1; }
-[[ -x "$claude_src" ]] || { echo "claude tidak ditemukan; pasang Claude Code dulu"; exit 1; }
-mkdir -p "$out/Resources/ollama" "$out/Resources/claude"
+[[ -x "$ocd_src/target/release/ocd" ]] || { echo "ocd belum dibangun: cargo build --release --locked -p ocd di $ocd_src"; exit 1; }
+mkdir -p "$out/Resources/ollama" "$out/Resources/ocd"
 for item in "$ollama_src"/*; do
   [[ "${item:t}" == models ]] || cp -cR "$item" "$out/Resources/ollama/" 2>/dev/null || cp -R "$item" "$out/Resources/ollama/"
 done
 cp assets/OLLAMA_LICENSE "$out/Resources/ollama/LICENSE"
-cp -L "$claude_src" "$out/Resources/claude/claude"
+cp "$ocd_src/target/release/ocd" "$out/Resources/ocd/ocd"
+cp "$ocd_src/LICENSE" "$out/Resources/ocd/LICENSE"
+# ripgrep is optional; without it the agent has no file search tools and nothing is downloaded.
+rg_src="${THINKU_RG_PATH:-${root:h}/toolchains/rg/bin/rg}"
+if [[ -x "$rg_src" ]]; then
+  mkdir -p "$out/Resources/rg"
+  cp "$rg_src" "$out/Resources/rg/rg"
+fi
 # Models stay outside the app, so rebuilding never deletes them.
 models="${THINKU_MODELS_DIR:-$([[ -d "$tools/models" ]] && echo "$tools/models" || echo "$HOME/.ollama/models")}"
 printf '{"models_dir":"%s"}\n' "$models" > "$out/Resources/defaults.json"
 
 codesign --force --sign - "$out/MacOS/thinku-core"
+codesign --force --sign - "$out/Resources/ocd/ocd"
 codesign --force --sign - "$root/build/ThinkU.app"
 echo "Selesai: $root/build/ThinkU.app"

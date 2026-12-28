@@ -13,8 +13,12 @@ Diminta 29 Desember 2026. Pilihan pengguna: `sphinxid/ocd`, opencode saja.
 ## Isolasi dan izin
 - Folder data ocd ada di dalam data ThinkU (`XDG_*`, `HOME` terpisah). Data opencode pengguna tidak disentuh.
 - Konfigurasi proyek di folder kerja diabaikan, tanpa auto-update, tanpa unduhan daftar model, tanpa plugin.
-- Menulis, mengubah, menjalankan perintah, internet, dan akses di luar folder kerja selalu lewat dialog izin.
-  Jawaban selalu `once` atau `reject`, tidak pernah `always`.
+- Aturan tiap sesi: tolak semua, lalu daftar yang boleh. Bawaan ocd mengizinkan semua, jadi ini wajib.
+  Menulis, mengubah, menjalankan perintah, internet, dan akses di luar folder kerja selalu lewat dialog izin.
+  Jawaban selalu `once` atau `reject` (dengan pesan, agar model lanjut), tidak pernah `always`.
+- ocd memeriksa path dari teksnya saja: symlink yang keluar dari folder kerja didaftar saat giliran mulai
+  dan minta izin saat dibaca.
+- Tanpa ripgrep, `grep` dan `glob` dimatikan supaya ocd tidak mengunduhnya sendiri.
 - Tanpa folder kerja: tidak ada tool file maupun perintah.
 - Skill ditulis ulang ke config ocd hanya berisi nama, deskripsi, dan isi (tanpa frontmatter lain).
 - Stop dan keluar mematikan seluruh proses turunan.

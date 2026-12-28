@@ -192,3 +192,23 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
     let footers = s.items.compactMap { if case .answer(_, let stats) = $0.kind { stats?.outputTokens } else { nil } }
     #expect(footers == [5])
 }
+
+@Test @MainActor func reloadOpensOnlyTheChatOnScreen() throws {
+    let sent = Sent()
+    let s = state(sent)
+    s.apply(try event(chatA))
+    sent.commands = []
+    s.apply(try event(#"{"type":"reload","chat_id":"b"}"#))
+    #expect(sent.commands.isEmpty)
+    s.apply(try event(#"{"type":"reload","chat_id":"a"}"#))
+    #expect(sent.commands.count == 1 && sent.commands[0].contains("open_chat"))
+}
+
+@Test func toolCallLabelsNameTheirTarget() throws {
+    func target(_ arguments: String) throws -> String? {
+        let json = #"{"name":"t","arguments":\#(arguments)}"#
+        return try JSONDecoder().decode(ToolCall.Function.self, from: Data(json.utf8)).target
+    }
+    #expect(try target(#"{"url":"https://x"}"#) == "https://x")
+    #expect(try target(#"{"id":"rapi"}"#) == "rapi")
+}

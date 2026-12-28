@@ -1,6 +1,8 @@
 import SwiftUI
 import ThinkUKit
 
+private let rowHeight: CGFloat = 36
+
 /// Chat history as a branched menu: sections hang off a trunk and a bright line traces to the open chat.
 struct Sidebar: View {
     @Environment(AppState.self) private var state
@@ -9,8 +11,6 @@ struct Sidebar: View {
     @State private var deleting: ChatSummary?
     @State private var title = ""
     @State private var collapsed: Set<String> = []
-
-    static let rowHeight: CGFloat = 36
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -72,7 +72,7 @@ struct Sidebar: View {
                     ZStack(alignment: .topLeading) {
                         Trunk(rows: chats.count).stroke(Theme.line, lineWidth: 1.2)
                         if let selected {
-                            Trace(end: Self.rowHeight * (CGFloat(selected) + 0.5))
+                            Trace(end: rowHeight * (CGFloat(selected) + 0.5))
                                 .stroke(Theme.ink, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
                                 .animation(.snappy(duration: 0.3), value: selected)
                         }
@@ -96,10 +96,10 @@ struct Sidebar: View {
             }
             .foregroundStyle(selected ? Theme.ink : Theme.muted)
             .padding(.horizontal, 10)
-            .frame(height: Self.rowHeight - 4)
+            .frame(height: rowHeight - 4)
         }
         .buttonStyle(Ghost(filled: selected, radius: 9))
-        .frame(height: Self.rowHeight)
+        .frame(height: rowHeight)
         .contextMenu {
             Button("Ganti nama…") { title = chat.title; renaming = chat }
                 .disabled(state.isRunning(chat.id))
@@ -154,8 +154,8 @@ private struct Trunk: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
         for row in 0..<rows {
-            let middle = Sidebar.rowHeight * (CGFloat(row) + 0.5)
-            path.move(to: CGPoint(x: 0, y: row == 0 ? 0 : middle - Sidebar.rowHeight))
+            let middle = rowHeight * (CGFloat(row) + 0.5)
+            path.move(to: CGPoint(x: 0, y: row == 0 ? 0 : middle - rowHeight))
             elbow(&path, middle: middle)
         }
         return path

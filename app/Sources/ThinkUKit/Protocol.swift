@@ -3,7 +3,6 @@ import Foundation
 public enum CoreCommand: Sendable, Equatable {
     case listModels, listChats, newChat, listSkills
     case pullModel(name: String)
-    case setNumCtx(model: String, numCtx: Int)
     case openChat(chatId: String), deleteChat(chatId: String), stop(chatId: String)
     case renameChat(chatId: String, title: String)
     case setWorkdir(chatId: String, path: String?)
@@ -29,7 +28,6 @@ public enum CoreCommand: Sendable, Equatable {
         case .newChat: set("new_chat")
         case .listSkills: set("list_skills")
         case .pullModel(let name): set("pull_model", ["name": name])
-        case .setNumCtx(let model, let numCtx): set("set_num_ctx", ["model": model, "num_ctx": numCtx])
         case .openChat(let id): set("open_chat", ["chat_id": id])
         case .deleteChat(let id): set("delete_chat", ["chat_id": id])
         case .stop(let id): set("stop", ["chat_id": id])
@@ -138,13 +136,13 @@ public struct ToolCall: Decodable, Sendable {
         /// The first telling argument, for the one-line label.
         public let target: String?
         enum Keys: String, CodingKey { case name, arguments }
-        enum Argument: String, CodingKey { case path, command, pattern, name }
+        enum Argument: String, CodingKey { case path, command, pattern, url, id, name }
 
         public init(from decoder: Decoder) throws {
             let box = try decoder.container(keyedBy: Keys.self)
             name = try box.decode(String.self, forKey: .name)
             let args = try? box.nestedContainer(keyedBy: Argument.self, forKey: .arguments)
-            target = [Argument.command, .pattern, .path, .name].lazy.compactMap { try? args?.decode(String.self, forKey: $0) }.first
+            target = [Argument.command, .pattern, .path, .url, .id, .name].lazy.compactMap { try? args?.decode(String.self, forKey: $0) }.first
         }
     }
     public let function: Function
@@ -163,6 +161,7 @@ public enum CoreEvent: Sendable {
     case permissionRequest(Permission)
     case toolEnd(chatId: String, callId: String, ok: Bool, output: String)
     case turnDone(chatId: String, reason: String)
+    case reload(chatId: String)
     case error(chatId: String?, code: String, message: String)
     case phase(chatId: String, phase: String)
     case stats(chatId: String, Stats)
@@ -206,6 +205,7 @@ public enum CoreEvent: Sendable {
         case "permission_request":
             return .permissionRequest(Permission(chatId: try need(e.chatId), requestId: try need(e.requestId), name: try need(e.name), detail: try need(e.detail)))
         case "tool_end": return .toolEnd(chatId: try need(e.chatId), callId: try need(e.callId), ok: try need(e.ok), output: try need(e.output))
+        case "reload": return .reload(chatId: try need(e.chatId))
         case "turn_done": return .turnDone(chatId: try need(e.chatId), reason: try need(e.reason))
         case "error": return .error(chatId: e.chatId, code: try need(e.code), message: try need(e.message))
         default: return try need(nil)

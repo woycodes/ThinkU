@@ -1,5 +1,7 @@
 # ThinkU: UI baru, monitoring, setelan server, dan paket satu kesatuan
 
+> Mesin agent di dokumen ini sudah digantikan: lihat `2026-12-29-thinku-opencode-engine.md`.
+
 Disetujui 29 Desember 2026 (UI), dengan tambahan: setelan server Ollama, serta Ollama dan claude CLI disertakan di dalam app.
 
 ## UI

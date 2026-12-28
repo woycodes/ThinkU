@@ -217,6 +217,8 @@ public final class AppState {
             if case .answer(let text, _) = items.last?.kind {
                 items[items.count - 1].kind = .answer(text: text, stats: stats)
             }
+        case .reload(let id):
+            if id == currentChat?.id { transmit(.openChat(chatId: id)) }
         case .server(let info):
             server = info
         case .memory(let models):

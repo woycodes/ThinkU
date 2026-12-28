@@ -86,6 +86,7 @@ struct PermissionCard: View {
         case "run_command": "Izinkan menjalankan perintah ini?"
         case "write_file": "Izinkan menulis file ini?"
         case "edit_file": "Izinkan mengubah file ini?"
+        case "read_file": "Izinkan membaca file ini?"
         case "external_directory": "Izinkan mengakses di luar folder kerja?"
         case "web": "Izinkan mengakses internet?"
         default: "Izinkan “\(permission.name)”?"
