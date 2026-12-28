@@ -178,3 +178,17 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
     let data = CoreCommand.setServer(s.server!.settings).json()
     #expect(String(data: data, encoding: .utf8)!.contains("\"num_parallel\":1"))
 }
+
+@Test @MainActor func statsOfAToolOnlyReplyLeaveTheEarlierAnswerAlone() throws {
+    let s = state()
+    s.apply(try event(chatA))
+    func stats(_ output: Int) throws -> CoreEvent {
+        try event(#"{"type":"stats","chat_id":"a","stats":{"prompt_tokens":1,"output_tokens":\#(output),"load_ms":0,"prompt_ms":1,"eval_ms":1,"total_ms":2,"num_ctx":100}}"#)
+    }
+    s.apply(try event(#"{"type":"delta","chat_id":"a","kind":"text","text":"Halo"}"#))
+    s.apply(try stats(5))
+    s.apply(try event(#"{"type":"delta","chat_id":"a","kind":"thinking","text":"x"}"#))
+    s.apply(try stats(99))
+    let footers = s.items.compactMap { if case .answer(_, let stats) = $0.kind { stats?.outputTokens } else { nil } }
+    #expect(footers == [5])
+}

@@ -5,30 +5,44 @@ import ThinkUKit
 struct SettingsView: View {
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss
+    /// Server settings being edited; kept here so closing cannot drop them unnoticed.
+    @State private var draft: ServerSettings?
+    @State private var asking = false
 
     var body: some View {
         VStack(alignment: .leading) {
             Text("Setting").font(.headline).padding(.horizontal, 20).padding(.top, 8)
             TabView {
-                Tab("Server", systemImage: "server.rack") { ServerSettingsView() }
+                Tab("Server", systemImage: "server.rack") { ServerSettingsView(draft: $draft) }
                 Tab("Model", systemImage: "cpu") { ModelSettingsView() }
                 Tab("Skill", systemImage: "wand.and.stars") { SkillSettingsView() }
             }
             HStack {
                 if let banner = state.errorBanner { Text(banner.message).foregroundStyle(Theme.warning).lineLimit(2) }
                 Spacer()
-                Button("Selesai") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Selesai") {
+                    if let draft, draft != state.server?.settings { asking = true } else { dismiss() }
+                }
+                .keyboardShortcut(.defaultAction)
             }
             .padding([.horizontal, .bottom], 16)
         }
         .padding(.top, 8)
         .frame(width: 620, height: 600)
+        .onChange(of: state.server?.settings, initial: true) { _, saved in draft = saved }
+        .confirmationDialog("Setelan server belum diterapkan", isPresented: $asking) {
+            Button("Terapkan dan jalankan ulang") {
+                if let draft { state.command(.setServer(draft)) }
+                dismiss()
+            }
+            Button("Buang perubahan", role: .destructive) { dismiss() }
+        }
     }
 }
 
 private struct ServerSettingsView: View {
     @Environment(AppState.self) private var state
-    @State private var draft: ServerSettings?
+    @Binding var draft: ServerSettings?
 
     var body: some View {
         Form {
@@ -50,13 +64,12 @@ private struct ServerSettingsView: View {
         }
         .formStyle(.grouped)
         .onAppear { state.command(.getServer) }
-        .onChange(of: state.server?.settings, initial: true) { _, saved in draft = saved }
     }
 
     private func status(_ server: ServerInfo) -> some View {
         Section("Status") {
             LabeledContent("Ollama \(server.version)") {
-                Text(label(server.status)).foregroundStyle(server.status == "failed" ? .orange : .secondary)
+                Text(label(server.status)).foregroundStyle(server.status == "failed" ? Theme.warning : Theme.muted)
             }
             if server.status == "external" {
                 Text("Ada Ollama lain yang sudah memakai port ini. ThinkU memakainya, jadi setelan di bawah (selain port) baru berlaku setelah Ollama itu dimatikan dan server dijalankan ulang.")
@@ -84,7 +97,9 @@ private struct ServerSettingsView: View {
 
     @ViewBuilder private func settings(_ draft: Binding<ServerSettings>, saved: ServerSettings) -> some View {
         Section("Jaringan") {
-            TextField("Port", value: draft.port, format: .number.grouping(.never))
+            TextField("Port", value: Binding(get: { draft.wrappedValue.port },
+                                              set: { draft.wrappedValue.port = min(max($0, 1), 65535) }),
+                      format: .number.grouping(.never))
             Toggle(isOn: draft.expose) {
                 Text("Buka ke jaringan lokal")
                 Text("Perangkat lain di jaringan yang sama bisa memakai model tanpa kata sandi.")
@@ -142,22 +157,19 @@ private struct ModelSettingsView: View {
 
     var body: some View {
         Form {
-            Section("Model terpasang, dengan panjang konteksnya") {
+            Section("Model terpasang") {
                 if state.models.isEmpty { Text("Belum ada model.").foregroundStyle(.secondary) }
                 ForEach(state.models) { model in
                     HStack {
-                        Picker(selection: Binding(get: { model.numCtx }, set: { state.command(.setNumCtx(model: model.name, numCtx: $0)) })) {
-                            ForEach([8192, 16384, 32768, 65536, 131072], id: \.self) { Text("\($0 / 1024)k").tag($0) }
-                        } label: {
-                            Text(model.name)
-                            Text(ByteCountFormatter.string(fromByteCount: model.sizeBytes, countStyle: .file))
-                        }
+                        Text(model.name)
+                        Spacer()
+                        Text(ByteCountFormatter.string(fromByteCount: model.sizeBytes, countStyle: .file)).foregroundStyle(.secondary)
                         Button { deleting = model } label: { Image(systemName: "trash") }
                             .buttonStyle(.borderless).help("Hapus model")
                     }
                 }
                 Button("Tambah model…") { adding = true }
-                Text("Mesin Claude Code paling baik dengan konteks 64k atau lebih, asal RAM cukup.")
+                Text("Panjang konteks diatur di bagian Server. Agent paling baik dengan 32k atau lebih, asal RAM cukup.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }

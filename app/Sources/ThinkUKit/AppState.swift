@@ -213,9 +213,9 @@ public final class AppState {
             guard id == currentChat?.id else { return }
             lastStats = stats
             totalTokens = (totalTokens.input + stats.promptTokens, totalTokens.output + stats.outputTokens)
-            if let index = items.lastIndex(where: { if case .answer = $0.kind { true } else { false } }),
-               case .answer(let text, _) = items[index].kind {
-                items[index].kind = .answer(text: text, stats: stats)
+            // A reply with only tool calls has no answer of its own to sign.
+            if case .answer(let text, _) = items.last?.kind {
+                items[items.count - 1].kind = .answer(text: text, stats: stats)
             }
         case .server(let info):
             server = info
