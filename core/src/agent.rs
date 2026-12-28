@@ -5,6 +5,7 @@ use crate::store::{Chat, Message, Store, ToolCall};
 use crate::tools;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
@@ -26,11 +27,13 @@ pub struct Ctx {
     pub pending: Pending,
     pub cancel: CancellationToken,
     pub think: bool,
+    /// Set when a model thought although it was told not to.
+    pub thought_anyway: Arc<AtomicBool>,
 }
 
 impl Ctx {
     pub fn new(ollama: Ollama, skills: Skills, store: Store, events: UnboundedSender<Event>) -> Self {
-        Ctx { ollama, skills, store, events, pending: Pending::default(), cancel: CancellationToken::new(), think: true }
+        Ctx { ollama, skills, store, events, pending: Pending::default(), cancel: CancellationToken::new(), think: true, thought_anyway: Arc::default() }
     }
 
     pub fn reply(&self, request_id: &str, allow: bool) {
@@ -202,6 +205,9 @@ pub async fn run_turn(ctx: &Ctx, chat: &mut Chat, model: &ModelInfo) {
         let thinking_ms = thought.map(|(from, to)| (to - from).as_millis() as u64);
         let message = match result {
             Some(Ok(mut m)) => {
+                if !ctx.think && m.thinking.is_some() {
+                    ctx.thought_anyway.store(true, Ordering::Relaxed);
+                }
                 m.thinking_ms = thinking_ms;
                 if let Some(stats) = m.stats.as_mut() {
                     stats.num_ctx = model.num_ctx;

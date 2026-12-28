@@ -210,12 +210,13 @@ struct PromptBar: View {
     }
 
     private var thinkButton: some View {
-        let on = state.think && state.currentModel?.supportsThinking != false
+        let locked = state.currentModel?.alwaysThinks == true
+        let on = locked || (state.think && state.currentModel?.supportsThinking != false)
         return Button { state.think.toggle() } label: {
             Label("Berpikir", systemImage: "sparkle").foregroundStyle(on ? Theme.yellow : .secondary)
         }
-        .disabled(state.currentModel?.supportsThinking == false)
-        .help(on ? "Mode berpikir aktif. Matikan agar jawaban lebih cepat." : "Mode berpikir mati")
+        .disabled(locked || state.currentModel?.supportsThinking == false)
+        .help(locked ? "Model ini selalu berpikir, tidak bisa dimatikan." : on ? "Mode berpikir aktif. Matikan agar jawaban lebih cepat." : "Mode berpikir mati")
         .accessibilityValue(on ? "aktif" : "mati")
     }
 

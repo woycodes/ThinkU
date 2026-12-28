@@ -64,6 +64,7 @@ public struct ModelInfo: Decodable, Sendable, Equatable, Identifiable {
     public let sizeBytes: Int64
     public let supportsTools: Bool
     public let supportsThinking: Bool
+    public let alwaysThinks: Bool?
     public let numCtx: Int
     public var id: String { name }
 }

@@ -32,7 +32,7 @@ async fn turn(loaded: bool, think: bool) -> (Vec<Value>, thinku_core::store::Cha
     let (tx, mut rx) = unbounded_channel();
     let mut ctx = Ctx::new(Ollama::new(&s.uri()), Skills::new(dir.path()), store.clone(), tx);
     ctx.think = think;
-    let model = ModelInfo { name: "m".into(), size_bytes: 1, supports_tools: true, supports_thinking: true, num_ctx: 4096 };
+    let model = ModelInfo { name: "m".into(), size_bytes: 1, supports_tools: true, supports_thinking: true, always_thinks: false, num_ctx: 4096 };
     run_turn(&ctx, &mut chat, &model).await;
     let events = std::iter::from_fn(|| rx.try_recv().ok()).map(|e| serde_json::to_value(e).unwrap()).collect();
     let request = requests(&s).await.remove(0);

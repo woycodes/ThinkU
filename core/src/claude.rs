@@ -130,6 +130,12 @@ impl Draft {
         }
         message.role = "assistant".into();
         message.thinking = Some(thinking).filter(|t| !t.is_empty());
+        if !ctx.think {
+            crate::ollama::split_leak(&mut message);
+            if message.thinking.is_some() {
+                ctx.thought_anyway.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         ctx.push(chat, message);
     }
 }

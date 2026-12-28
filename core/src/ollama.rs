@@ -143,7 +143,7 @@ impl Ollama {
             name: name.to_string(),
             size_bytes: 0,
             supports_tools: has("tools"),
-            supports_thinking: has("thinking"),
+            supports_thinking: has("thinking"), always_thinks: false,
             num_ctx: 0,
         })
     }
@@ -211,6 +211,9 @@ impl Ollama {
             msg.thinking = Some(thinking);
         }
         msg.stats = Some(stats);
+        if !req.think {
+            split_leak(&mut msg);
+        }
         Ok(msg)
     }
 
@@ -232,5 +235,15 @@ impl Ollama {
             on_progress(v["status"].as_str().unwrap_or(""), v["completed"].as_u64().unwrap_or(0), v["total"].as_u64().unwrap_or(0));
         })
         .await
+    }
+}
+
+/// Some models think even when told not to, and close with `</think>` inside the answer.
+pub(crate) fn split_leak(msg: &mut Message) {
+    let Some((thinking, answer)) = msg.content.split_once("</think>") else { return };
+    let thinking = thinking.trim().trim_start_matches("<think>").trim().to_string();
+    msg.content = answer.trim().to_string();
+    if !thinking.is_empty() {
+        msg.thinking = Some(thinking);
     }
 }

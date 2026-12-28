@@ -6,6 +6,7 @@ use crate::protocol::{Command, Event, ModelInfo};
 use crate::skills::Skills;
 use crate::store::{Chat, Message, Store};
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -41,6 +42,14 @@ impl Settings {
             s.models_dir = models_dir.into();
         }
         s.checked()
+    }
+    fn always_thinks(&self, model: &str) -> bool {
+        self.read()["always_thinks"][model].as_bool().unwrap_or(false)
+    }
+    fn set_always_thinks(&self, model: &str) -> std::io::Result<()> {
+        let mut all = self.read();
+        all["always_thinks"][model] = json!(true);
+        self.write(all)
     }
     fn set_server(&self, server: &ServerSettings) -> std::io::Result<()> {
         let mut all = self.read();
@@ -94,7 +103,7 @@ fn ollama_error(events: &UnboundedSender<Event>, chat_id: Option<String>, e: Oll
 async fn send_models(ollama: Ollama, settings: Settings, default_ctx: u32, events: UnboundedSender<Event>) {
     match ollama.list_models().await {
         Ok(models) => {
-            let models = models.into_iter().map(|m| ModelInfo { num_ctx: settings.context(&m.name, default_ctx), ..m }).collect();
+            let models = models.into_iter().map(|m| ModelInfo { num_ctx: settings.context(&m.name, default_ctx), always_thinks: settings.always_thinks(&m.name), ..m }).collect();
             let _ = events.send(Event::Models { models });
         }
         Err(e) => ollama_error(&events, None, e),
@@ -174,7 +183,7 @@ impl Server {
 
     fn start_turn(&mut self, mut chat: Chat, model: String, think: bool, engine: String) {
         let cancel = CancellationToken::new();
-        let ctx = Ctx {
+        let mut ctx = Ctx {
             ollama: self.ollama.clone(),
             skills: self.skills.clone(),
             store: self.store.clone(),
@@ -182,8 +191,11 @@ impl Server {
             pending: self.pending.clone(),
             cancel: cancel.clone(),
             think,
+            thought_anyway: Default::default(),
         };
         let settings = self.settings.clone();
+        // Asking such a model not to think only mixes its thoughts into the answer.
+        ctx.think |= settings.always_thinks(&model);
         let default_ctx = self.server.context_length;
         let claude = self.claude.clone().map(|c| Claude { base_url: url(&self.server), ..c });
         let claude = match (&self.runner, claude) {
@@ -208,7 +220,15 @@ impl Server {
                         _ => run_turn(&ctx, &mut chat, &info).await,
                     }
                 }
-                Err(e) => ollama_error(&ctx.events, Some(chat.id), e),
+                Err(e) => ollama_error(&ctx.events, Some(chat.id.clone()), e),
+            }
+            if ctx.thought_anyway.load(Ordering::Relaxed) {
+                if let Err(e) = settings.set_always_thinks(&model) {
+                    ctx.fail(&chat.id, "warning", format!("Gagal menyimpan setelan: {e}"));
+                }
+                // Reload the cleaned-up answer and lock the switch for this model.
+                let _ = ctx.events.send(Event::Chat { chat: chat.clone() });
+                send_models(ctx.ollama.clone(), settings, default_ctx, ctx.events.clone()).await;
             }
             let _ = ctx.events.send(Event::Chats { chats: ctx.store.list() });
         });

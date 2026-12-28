@@ -143,3 +143,15 @@ async fn claude_engine_without_the_binary_explains_itself() {
     a.send(json!({"type":"send","chat_id":id,"text":"h","model":"m","engine":"claude"})).await;
     assert!(a.until("error").await["message"].as_str().unwrap().contains("Claude Code"));
 }
+
+#[tokio::test]
+async fn a_model_that_cannot_stop_thinking_is_remembered_and_cleaned_up() {
+    let s = server(text("Okay, halo it is.\n</think>\n\nhalo")).await;
+    let mut a = start(&s.uri());
+    let id = a.new_chat().await;
+    a.send(json!({"type":"send","chat_id":id,"text":"h","model":"m","think":false})).await;
+    let chat = a.until("chat").await;
+    let answer = &chat["chat"]["messages"][1];
+    assert_eq!((answer["content"].as_str(), answer["thinking"].as_str()), (Some("halo"), Some("Okay, halo it is.")));
+    assert_eq!(a.until("models").await["models"][0]["always_thinks"], true);
+}

@@ -54,7 +54,7 @@ fn env(workdir: bool) -> Env {
 }
 
 fn model() -> ModelInfo {
-    ModelInfo { name: "m".into(), size_bytes: 1, supports_tools: true, supports_thinking: true, num_ctx: 4096 }
+    ModelInfo { name: "m".into(), size_bytes: 1, supports_tools: true, supports_thinking: true, always_thinks: false, num_ctx: 4096 }
 }
 
 fn read(e: &Env, name: &str) -> Value {

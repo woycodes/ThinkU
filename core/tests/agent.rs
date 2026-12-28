@@ -18,7 +18,7 @@ struct Env {
 }
 
 fn model() -> ModelInfo {
-    ModelInfo { name: "m".into(), size_bytes: 1, supports_tools: true, supports_thinking: false, num_ctx: 4096 }
+    ModelInfo { name: "m".into(), size_bytes: 1, supports_tools: true, supports_thinking: false, always_thinks: false, num_ctx: 4096 }
 }
 
 fn env(url: &str, workdir: bool) -> Env {

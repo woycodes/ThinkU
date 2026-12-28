@@ -91,6 +91,9 @@ pub struct ModelInfo {
     pub size_bytes: u64,
     pub supports_tools: bool,
     pub supports_thinking: bool,
+    /// Learned from use: switching thinking off has no effect on this model.
+    #[serde(default)]
+    pub always_thinks: bool,
     pub num_ctx: u32,
 }
 
