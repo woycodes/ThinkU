@@ -2,19 +2,19 @@
 
 AI agent untuk Mac dengan model lokal lewat Ollama.
 
-## Menjalankan
-
-```bash
-./scripts/start-ollama.sh
-```
+## Membangun
 
 ```bash
 ./scripts/build-app.sh && open build/ThinkU.app
 ```
 
-Ollama diharapkan ada di `../toolchains/ollama/ollama` (unduhan resmi macOS dari
-https://github.com/ollama/ollama/releases) atau di `PATH`. Model disimpan di
-`../toolchains/ollama/models`.
+Skrip ini memasukkan Ollama (dari `../toolchains/ollama`, atau `THINKU_OLLAMA_DIR`) dan `claude`
+yang terpasang (atau `THINKU_CLAUDE_PATH`) ke dalam `ThinkU.app`. Model tetap di luar app
+(`../toolchains/ollama/models`), folder lain bisa dipilih di Setelan → Server.
+
+Server Ollama dijalankan oleh aplikasi. `scripts/start-ollama.sh` tidak diperlukan lagi.
+
+**Jangan bagikan app hasil build:** isinya memuat Claude Code, yang berlisensi tertutup.
 
 ## Susunan
 

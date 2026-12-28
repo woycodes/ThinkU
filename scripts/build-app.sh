@@ -38,6 +38,23 @@ cat > "$out/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 
+# Ollama (MIT) and the installed Claude Code CLI travel inside the app.
+# The result is for personal use: Claude Code is proprietary and must not be passed on.
+tools="${root:h}/toolchains/ollama"
+ollama_src="${THINKU_OLLAMA_DIR:-$tools}"
+claude_src="${THINKU_CLAUDE_PATH:-$(command -v claude || echo "$HOME/.local/bin/claude")}"
+[[ -x "$ollama_src/ollama" ]] || { echo "Ollama tidak ada di $ollama_src"; exit 1; }
+[[ -x "$claude_src" ]] || { echo "claude tidak ditemukan; pasang Claude Code dulu"; exit 1; }
+mkdir -p "$out/Resources/ollama" "$out/Resources/claude"
+for item in "$ollama_src"/*; do
+  [[ "${item:t}" == models ]] || cp -cR "$item" "$out/Resources/ollama/" 2>/dev/null || cp -R "$item" "$out/Resources/ollama/"
+done
+cp assets/OLLAMA_LICENSE "$out/Resources/ollama/LICENSE"
+cp -L "$claude_src" "$out/Resources/claude/claude"
+# Models stay outside the app, so rebuilding never deletes them.
+models="${THINKU_MODELS_DIR:-$([[ -d "$tools/models" ]] && echo "$tools/models" || echo "$HOME/.ollama/models")}"
+printf '{"models_dir":"%s"}\n' "$models" > "$out/Resources/defaults.json"
+
 codesign --force --sign - "$out/MacOS/thinku-core"
 codesign --force --sign - "$root/build/ThinkU.app"
 echo "Selesai: $root/build/ThinkU.app"
