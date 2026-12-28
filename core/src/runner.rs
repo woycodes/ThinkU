@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::process::{Child, Command};
@@ -87,6 +88,8 @@ pub struct Runner {
     inner: Arc<Mutex<Inner>>,
     /// Serialises start and stop.
     busy: Arc<tokio::sync::Mutex<()>>,
+    /// Set for good once the app is quitting.
+    closing: Arc<AtomicBool>,
 }
 
 async fn version(port: u16) -> Option<String> {
@@ -104,11 +107,16 @@ fn kill_group(child: &Child) {
 
 impl Runner {
     pub fn new(bin: PathBuf, log: PathBuf) -> Self {
-        Runner { bin, log, inner: Arc::default(), busy: Arc::default() }
+        Runner { bin, log, inner: Arc::default(), busy: Arc::default(), closing: Arc::default() }
     }
 
     pub fn status(&self) -> (Status, String) {
-        let inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
+        // Our own server may have died since it was last seen.
+        if inner.child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
+            inner.child = None;
+            inner.status = Some(Status::Failed);
+        }
         (inner.status.unwrap_or(Status::Stopped), inner.version.clone())
     }
 
@@ -148,11 +156,43 @@ impl Runner {
             .spawn()
     }
 
-    pub async fn start(&self, settings: &ServerSettings) {
-        let _busy = self.busy.lock().await;
-        if self.inner.lock().unwrap().child.is_some() {
+    /// Remembers which process is ours, so a later run can find it after a crash.
+    fn pid_file(&self) -> PathBuf {
+        self.log.with_file_name("ollama.pid")
+    }
+
+    /// Kills the server an earlier run of this app left behind, if that is what the file points to.
+    async fn reclaim(&self) {
+        let Ok(text) = std::fs::read_to_string(self.pid_file()) else { return };
+        let mut numbers = text.split_whitespace().map(|n| n.parse::<i32>());
+        let (Some(Ok(pid)), Some(Ok(owner))) = (numbers.next(), numbers.next()) else { return };
+        // Another open copy of the app still looks after it.
+        if owner != std::process::id() as i32 && unsafe { libc::kill(owner, 0) } == 0 {
             return;
         }
+        let _ = std::fs::remove_file(self.pid_file());
+        let Ok(out) = Command::new("/bin/ps").args(["-ww", "-o", "command=", "-p", &pid.to_string()]).output().await else { return };
+        // The number may belong to something else by now.
+        if !String::from_utf8_lossy(&out.stdout).contains(&*self.bin.to_string_lossy()) {
+            return;
+        }
+        unsafe { libc::killpg(pid, libc::SIGKILL) };
+        for _ in 0..50 {
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                break;
+            }
+            // It may be our own dead child, waiting to be collected.
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    pub async fn start(&self, settings: &ServerSettings) {
+        let _busy = self.busy.lock().await;
+        if self.closing.load(Ordering::SeqCst) || self.inner.lock().unwrap().child.is_some() {
+            return;
+        }
+        self.reclaim().await;
         if let Some(v) = version(settings.port).await {
             return self.set(Status::External, &v);
         }
@@ -164,6 +204,9 @@ impl Runner {
                 return self.set(Status::Failed, "");
             }
         };
+        if let Some(pid) = child.id() {
+            let _ = std::fs::write(self.pid_file(), format!("{pid} {}", std::process::id()));
+        }
         self.inner.lock().unwrap().child = Some(child);
         for _ in 0..150 {
             if let Some(v) = version(settings.port).await {
@@ -184,7 +227,14 @@ impl Runner {
         if let Some(mut child) = child {
             kill_group(&child);
             let _ = child.wait().await;
+            let _ = std::fs::remove_file(self.pid_file());
         }
+    }
+
+    /// Stops our server and refuses to start another: the app is quitting.
+    pub async fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        self.stop().await;
     }
 
     /// Stops only a server this runner started.

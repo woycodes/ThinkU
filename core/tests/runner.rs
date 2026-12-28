@@ -16,7 +16,7 @@ class H(http.server.BaseHTTPRequestHandler):
 host, port = os.environ["OLLAMA_HOST"].split(":")
 print("serving", flush=True)
 http.server.HTTPServer((host, int(port)), H).serve_forever()
-'
+' "$0"
 "#, dir.display())).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     bin
@@ -79,4 +79,71 @@ fn settings_from_the_app_are_checked() {
     s.kv_cache_type = "rm -rf".into();
     let s = s.checked();
     assert_eq!((s.port, s.num_parallel, s.kv_cache_type.as_str()), (11434, 16, "f16"));
+}
+
+fn listening(port: u16) -> bool {
+    std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+}
+
+#[tokio::test]
+async fn a_server_that_died_is_not_reported_as_running() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = ServerSettings::new("m");
+    s.port = free_port();
+    let r = Runner::new(fake(d.path()), d.path().join("a.log"));
+    r.start(&s).await;
+    let pid = std::fs::read_to_string(d.path().join("ollama.pid")).unwrap();
+    std::process::Command::new("/bin/kill").args(["-9", pid.split(' ').next().unwrap()]).status().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(r.status().0, Status::Failed);
+}
+
+#[tokio::test]
+async fn a_server_left_by_a_crashed_run_is_taken_back() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = ServerSettings::new("m");
+    s.port = free_port();
+    let bin = fake(d.path());
+    let crashed = Runner::new(bin.clone(), d.path().join("a.log"));
+    crashed.start(&s).await;
+    // A crash never runs destructors.
+    std::mem::forget(crashed);
+    let next = Runner::new(bin, d.path().join("a.log"));
+    next.start(&s).await;
+    assert_eq!(next.status().0, Status::Running);
+    next.stop().await;
+    assert!(!listening(s.port));
+}
+
+#[tokio::test]
+async fn nothing_starts_after_the_app_is_closing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = ServerSettings::new("m");
+    s.port = free_port();
+    let r = Runner::new(fake(d.path()), d.path().join("a.log"));
+    r.close().await;
+    r.start(&s).await;
+    assert_eq!(r.status().0, Status::Stopped);
+    assert!(!listening(s.port));
+}
+
+#[tokio::test]
+async fn a_server_of_an_app_that_is_still_open_is_left_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = ServerSettings::new("m");
+    s.port = free_port();
+    let bin = fake(d.path());
+    let first = Runner::new(bin.clone(), d.path().join("a.log"));
+    first.start(&s).await;
+    let mut other_app = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let pid_file = d.path().join("ollama.pid");
+    let server = std::fs::read_to_string(&pid_file).unwrap().split(' ').next().unwrap().to_string();
+    std::fs::write(&pid_file, format!("{server} {}", other_app.id())).unwrap();
+    let second = Runner::new(bin, d.path().join("a.log"));
+    second.start(&s).await;
+    assert_eq!(second.status().0, Status::External);
+    assert!(listening(s.port));
+    other_app.kill().unwrap();
+    other_app.wait().unwrap();
+    first.stop().await;
 }

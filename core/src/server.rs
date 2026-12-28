@@ -434,7 +434,7 @@ pub async fn run(input: impl AsyncBufRead + Unpin, mut output: impl AsyncWrite +
         server.stop_and_wait(&id).await;
     }
     if let Some(runner) = server.runner.take() {
-        runner.stop().await;
+        runner.close().await;
     }
     drop(server);
     // Model listing or downloads may still hold a sender; do not wait for them.
