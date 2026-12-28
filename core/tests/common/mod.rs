@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wiremock::matchers::{method, path};

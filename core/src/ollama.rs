@@ -130,18 +130,23 @@ impl Ollama {
         let mut out = vec![];
         for m in tags["models"].as_array().into_iter().flatten() {
             let Some(name) = m["name"].as_str() else { continue };
-            let res = self.http.post(self.url("/api/show")).json(&json!({ "model": name })).send().await?;
-            let show: Value = Self::check(res).await?.json().await?;
-            let has = |c: &str| show["capabilities"].as_array().is_some_and(|a| a.iter().any(|v| v == c));
-            out.push(ModelInfo {
-                name: name.to_string(),
-                size_bytes: m["size"].as_u64().unwrap_or(0),
-                supports_tools: has("tools"),
-                supports_thinking: has("thinking"),
-                num_ctx: 0,
-            });
+            out.push(ModelInfo { size_bytes: m["size"].as_u64().unwrap_or(0), ..self.model(name).await? });
         }
         Ok(out)
+    }
+
+    /// Capabilities of one model; size and context length are left at 0.
+    pub async fn model(&self, name: &str) -> Result<ModelInfo, OllamaError> {
+        let res = self.http.post(self.url("/api/show")).json(&json!({ "model": name })).send().await?;
+        let show: Value = Self::check(res).await?.json().await?;
+        let has = |c: &str| show["capabilities"].as_array().is_some_and(|a| a.iter().any(|v| v == c));
+        Ok(ModelInfo {
+            name: name.to_string(),
+            size_bytes: 0,
+            supports_tools: has("tools"),
+            supports_thinking: has("thinking"),
+            num_ctx: 0,
+        })
     }
 
     /// POSTs and calls `on_line` for every JSON line of the reply; an `error` field ends it.
