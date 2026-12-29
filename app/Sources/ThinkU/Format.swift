@@ -14,6 +14,26 @@ enum Format {
         ByteCountFormatter.string(fromByteCount: n, countStyle: .memory)
     }
 
+    /// Sizes on disk, counted the way Finder does.
+    static func file(_ n: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
+    }
+
+    /// 1.234.567 as "1,2 jt", in Indonesian.
+    static func count(_ n: Int64) -> String {
+        let (value, unit) = n >= 1_000_000 ? (Double(n) / 1e6, " jt") : n >= 1000 ? (Double(n) / 1e3, " rb") : (Double(n), "")
+        return short(value) + unit
+    }
+
+    /// The way model names say it: 4.022.468.096 is "4B".
+    static func parameters(_ n: Int64) -> String {
+        n >= 1_000_000_000 ? short(Double(n) / 1e9) + "B" : short(Double(n) / 1e6) + "M"
+    }
+
+    private static func short(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...(value < 10 ? 1 : 0))).locale(Locale(identifier: "id")))
+    }
+
     static func footer(_ s: Stats) -> String {
         var parts = [seconds(Double(s.totalMs) / 1000), "\(tokens(s.promptTokens)) masuk", "\(tokens(s.outputTokens)) keluar"]
         if let speed = s.tokensPerSecond { parts.append(String(format: "%.0f tok/s", speed)) }

@@ -9,55 +9,83 @@ struct MCPSettingsView: View {
     @State private var json = ""
     @State private var deleting: MCPServer?
 
+    @State private var pastes = false
+
     var body: some View {
-        Form {
-            Section("Server MCP") {
-                if state.mcp.isEmpty {
-                    Text("Server MCP memberi AI alat tambahan, misalnya GitHub atau basis data. Setiap pemakaian alat tetap minta izin.")
-                        .foregroundStyle(.secondary)
+        SettingsPage(title: "MCP", about: "Server yang memberi AI alat tambahan, misalnya GitHub atau basis data. Setiap pemakaian alat tetap minta izin.") {
+            if !state.mcp.isEmpty {
+                SettingsGroup("Terpasang") {
+                    ForEach(state.mcp) { server in row(server) }
+                    Button { state.command(.listMCP) } label: { Text("Periksa lagi").small() }.buttonStyle(Ghost(filled: true, radius: 8))
                 }
-                ForEach(state.mcp) { server in
-                    HStack {
-                        Toggle(isOn: Binding(get: { server.enabled }, set: { state.command(.setMCPEnabled(name: server.name, enabled: $0)) })) {
-                            Text(server.name)
-                            Text(server.target).lineLimit(1).truncationMode(.middle)
-                            Text(server.error.isEmpty ? label(server.status) : "\(label(server.status)): \(server.error)")
-                                .foregroundStyle(["failed", "needs_auth"].contains(server.status) ? Theme.warning : Theme.muted)
-                        }
-                        Button { deleting = server } label: { Image(systemName: "trash") }
-                            .buttonStyle(.borderless).help("Hapus server")
-                    }
-                }
-                if !state.mcp.isEmpty { Button("Periksa lagi") { state.command(.listMCP) } }
             }
-            Section("Tambah") {
-                TextField("Nama", text: $name, prompt: Text("github"))
-                TextField("Perintah atau alamat", text: $target, prompt: Text("npx -y nama-paket, atau https://…"))
-                TextField(isWeb ? "Header (Nama: nilai)" : "Variabel (NAMA=nilai)", text: $secrets, prompt: Text("Satu per baris, boleh kosong"), axis: .vertical)
-                    .lineLimit(1...5)
-                Button("Tambah server") {
-                    state.command(.addMCP(json: MCPServer.json(name: name, target: target, secrets: secrets)))
-                    (name, target, secrets) = ("", "", "")
-                }
-                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || target.trimmingCharacters(in: .whitespaces).isEmpty)
-                Text("Perintah dijalankan di Mac ini dengan hak akses Anda. Tambahkan hanya server yang Anda percaya.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            Section("Tempel JSON") {
-                TextField("JSON", text: $json, prompt: Text(#"{"mcpServers": {…}}"#), axis: .vertical)
-                    .labelsHidden().font(.system(.callout, design: .monospaced)).lineLimit(3...8)
-                Button("Tambah dari JSON") {
-                    state.command(.addMCP(json: json))
-                    json = ""
-                }
-                .disabled(json.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+            Segments(value: $pastes, options: [(false, "Isi formulir"), (true, "Tempel JSON")])
+            if pastes { paste } else { form }
         }
-        .formStyle(.grouped)
+        .toggleStyle(RowSwitch())
         .confirmationDialog("Hapus server ini?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { server in
             Button("Hapus", role: .destructive) { state.command(.deleteMCP(name: server.name)) }
         } message: { server in
             Text("“\(server.name)” beserta kunci yang tersimpan akan dihapus dari ThinkU.")
+        }
+    }
+
+    private func row(_ server: MCPServer) -> some View {
+        HStack(spacing: 10) {
+            Toggle(isOn: Binding(get: { server.enabled }, set: { state.command(.setMCPEnabled(name: server.name, enabled: $0)) })) {
+                HStack(spacing: 7) {
+                    Circle().fill(color(server.status)).frame(width: 7, height: 7)
+                    Text(server.name).fontWeight(.medium)
+                    Text(label(server.status)).font(.caption).foregroundStyle(Theme.muted)
+                }
+                Text(server.target).font(.caption).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
+                if !server.error.isEmpty { Text(server.error).font(.caption).foregroundStyle(Theme.warning).lineLimit(3) }
+            }
+            TrashButton(help: "Hapus server") { deleting = server }
+        }
+    }
+
+    private func color(_ status: String) -> Color {
+        switch status {
+        case "connected": Theme.added
+        case "checking", "pending", "disabled": Theme.muted
+        default: Theme.warning
+        }
+    }
+
+    private var form: some View {
+        SettingsGroup("Tambah server", note: "Perintah dijalankan di Mac ini dengan hak akses Anda. Tambahkan hanya server yang Anda percaya.") {
+            SettingsRow("Nama") { TextField("Nama", text: $name, prompt: .hint("github")).field().frame(width: 320) }
+            SettingsRow("Perintah atau alamat") {
+                TextField("Perintah atau alamat", text: $target, prompt: .hint("npx -y nama-paket, atau https://…")).field().frame(width: 320)
+            }
+            SettingsRow(isWeb ? "Header" : "Variabel", isWeb ? "Nama: nilai, satu per baris" : "NAMA=nilai, satu per baris") {
+                TextField("Kunci", text: $secrets, prompt: .hint("Boleh kosong"), axis: .vertical).lineLimit(1...5).field().frame(width: 320)
+            }
+            HStack {
+                Spacer()
+                Button {
+                    state.command(.addMCP(json: MCPServer.json(name: name, target: target, secrets: secrets)))
+                    (name, target, secrets) = ("", "", "")
+                } label: { Text("Tambah server").small() }
+                    .buttonStyle(Solid())
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || target.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+    }
+
+    private var paste: some View {
+        SettingsGroup("Tambah dari JSON", note: "Format yang sama dengan Claude Desktop. Tambahkan hanya server yang Anda percaya.") {
+            TextField("JSON", text: $json, prompt: .hint(#"{"mcpServers": {…}}"#), axis: .vertical)
+                .font(.system(size: 12, design: .monospaced)).lineLimit(6...12).field()
+            HStack {
+                Spacer()
+                Button {
+                    state.command(.addMCP(json: json))
+                    json = ""
+                } label: { Text("Tambah").small() }
+                    .buttonStyle(Solid()).disabled(json.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
     }
 

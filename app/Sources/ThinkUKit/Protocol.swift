@@ -9,7 +9,8 @@ public enum Effort: String, CaseIterable, Sendable {
 public enum CoreCommand: Sendable, Equatable {
     case listModels, listChats, listSkills, listMCP
     case newChat(workdir: String?)
-    case pullModel(name: String)
+    case pullModel(name: String, size: Int64), cancelPull(name: String)
+    case searchHub(request: Int, HubSearch, maxBillions: Int?, next: String?), hubFiles(id: String)
     case openChat(chatId: String), deleteChat(chatId: String), stop(chatId: String)
     case renameChat(chatId: String, title: String)
     case setWorkdir(chatId: String, path: String?)
@@ -39,7 +40,12 @@ public enum CoreCommand: Sendable, Equatable {
         case .setMCPEnabled(let name, let enabled): set("set_mcp_enabled", ["name": name, "enabled": enabled])
         case .deleteMCP(let name): set("delete_mcp", ["name": name])
         case .listSkills: set("list_skills")
-        case .pullModel(let name): set("pull_model", ["name": name])
+        case .pullModel(let name, let size): set("pull_model", ["name": name, "size": size])
+        case .cancelPull(let name): set("cancel_pull", ["name": name])
+        case .searchHub(let request, let search, let most, let next):
+            set("search_hub", ["request": request, "query": search.query, "sort": search.sort.rawValue, "vision": search.vision,
+                               "max_billions": most as Any? ?? NSNull(), "next": next as Any? ?? NSNull()])
+        case .hubFiles(let id): set("hub_files", ["id": id])
         case .openChat(let id): set("open_chat", ["chat_id": id])
         case .deleteChat(let id): set("delete_chat", ["chat_id": id])
         case .stop(let id): set("stop", ["chat_id": id])
@@ -79,6 +85,7 @@ public struct ModelInfo: Decodable, Sendable, Equatable, Identifiable {
     public let alwaysThinks: Bool?
     public let numCtx: Int
     public var id: String { name }
+    public var title: String { ModelName.short(name) }
 }
 
 public struct ChatSummary: Decodable, Sendable, Equatable, Identifiable {
@@ -207,7 +214,10 @@ public enum DeltaKind: String, Decodable, Sendable { case text, thinking }
 
 public enum CoreEvent: Sendable {
     case models([ModelInfo])
-    case pullProgress(name: String, status: String, completed: Int64, total: Int64)
+    case pullProgress(name: String, completed: Int64, total: Int64)
+    case pullDone(name: String, outcome: String, message: String)
+    case hub(request: Int, models: [HubModel], next: String?, error: String?)
+    case hubFiles(id: String, files: [HubFile], error: String?)
     case chats([ChatSummary])
     case chat(Chat)
     case skills([SkillInfo])
@@ -228,6 +238,7 @@ public enum CoreEvent: Sendable {
     private struct Envelope: Decodable {
         let type: String
         let chats: [ChatSummary]?, chat: Chat?, skills: [SkillInfo]?, servers: [MCPServer]?
+        let id, next, error, outcome: String?, request: Int?, files: [HubFile]?
         let name, status, chatId, text, callId, summary, requestId, detail, line, patch, output, reason, code, message: String?
         let kind: DeltaKind?
         let completed, total: Int64?
@@ -253,7 +264,11 @@ public enum CoreEvent: Sendable {
         case "stats": return .stats(chatId: try need(e.chatId), try need(e.stats))
         case "server":
             return .server(ServerInfo(status: try need(e.status), version: try need(e.version), log: try need(e.log), settings: try need(e.settings)))
-        case "pull_progress": return .pullProgress(name: try need(e.name), status: try need(e.status), completed: try need(e.completed), total: try need(e.total))
+        case "pull_progress": return .pullProgress(name: try need(e.name), completed: try need(e.completed), total: try need(e.total))
+        case "pull_done": return .pullDone(name: try need(e.name), outcome: try need(e.outcome), message: try need(e.message))
+        case "hub":
+            return .hub(request: try need(e.request), models: try decoder.decode(Models<HubModel>.self, from: data).models, next: e.next, error: e.error)
+        case "hub_files": return .hubFiles(id: try need(e.id), files: try need(e.files), error: e.error)
         case "chats": return .chats(try need(e.chats))
         case "chat": return .chat(try need(e.chat))
         case "skills": return .skills(try need(e.skills))

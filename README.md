@@ -31,6 +31,8 @@ Skrip ini memasukkan Ollama (dari `../toolchains/ollama`, atau `THINKU_OLLAMA_DI
 dalam `ThinkU.app`. Model tetap di luar app (`../toolchains/ollama/models`), folder lain bisa dipilih di
 Setting → Server.
 
+Model baru dicari dan diunduh dari Hugging Face di Setting → Model → Jelajahi Hugging Face.
+
 ## Susunan
 
 - `core/` — inti (Rust): `cargo test --manifest-path core/Cargo.toml` (memakai ocd dan ripgrep yang sudah dibangun)

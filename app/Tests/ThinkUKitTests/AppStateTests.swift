@@ -18,6 +18,7 @@ let chatA = #"{"type":"chat","chat":{"id":"a","title":"T","updated_at":1,"workdi
     let samples = [
         #"{"type":"models","models":[{"name":"m","size_bytes":1,"supports_tools":true,"supports_thinking":false,"num_ctx":32768}]}"#,
         #"{"type":"pull_progress","name":"m","status":"x","completed":1,"total":2}"#,
+        #"{"type":"pull_done","name":"m","outcome":"done","message":""}"#,
         #"{"type":"chats","chats":[{"id":"a","title":"T","updated_at":1}]}"#,
         chatA,
         #"{"type":"skills","skills":[{"name":"s","description":"d","enabled":true}]}"#,

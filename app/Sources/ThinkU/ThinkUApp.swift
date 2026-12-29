@@ -67,6 +67,9 @@ struct ThinkUApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Chat baru") { session.state.command(.newChat(workdir: nil)) }.keyboardShortcut("n")
             }
+            CommandGroup(replacing: .appSettings) {
+                Button("Setting…") { session.state.settings = .server }.keyboardShortcut(",")
+            }
         }
     }
 }
@@ -76,7 +79,6 @@ struct RootView: View {
     @AppStorage("panelWidth") private var panelWidth = 460.0
     /// Width when the current drag began.
     @State private var dragged: Double?
-    @State private var showSettings = false
     @AppStorage("sidebar") private var showSidebar = true
 
     var body: some View {
@@ -85,10 +87,10 @@ struct RootView: View {
             let room = window.size.width - (showSidebar ? 261 : 0) - 380
             HStack(spacing: 0) {
                 if showSidebar {
-                    Sidebar(showSettings: $showSettings).frame(width: 260)
+                    Sidebar().frame(width: 260)
                     Rectangle().fill(Theme.border).frame(width: 1)
                 }
-                ChatView(showSettings: $showSettings, showSidebar: $showSidebar)
+                ChatView(showSidebar: $showSidebar)
                 if state.panel != nil {
                     divider
                     SidePanel().frame(width: max(280, min(panelWidth, room)))
@@ -96,7 +98,7 @@ struct RootView: View {
             }
         }
         .ignoresSafeArea()
-        .sheet(isPresented: $showSettings) { SettingsView() }
+        .sheet(isPresented: Binding(get: { state.settings != nil }, set: { if !$0 { state.settings = nil } })) { SettingsView() }
     }
 
     private var divider: some View {

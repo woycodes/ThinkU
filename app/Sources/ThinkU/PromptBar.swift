@@ -11,13 +11,11 @@ private struct Suggestion: Identifiable, Equatable {
 
 struct PromptBar: View {
     @Environment(AppState.self) private var state
-    @Binding var showSettings: Bool
     @State private var draft = ""
     @State private var suggestions: [Suggestion] = []
     @State private var highlighted = 0
     @State private var choosingExtra = false
     @State private var choosingModel = false
-    @State private var addingModel = false
     @State private var choosingEffort = false
     @State private var pasteMonitor: Any?
     @FocusState private var focused: Bool
@@ -48,7 +46,6 @@ struct PromptBar: View {
             watchPaste()
         }
         .onDisappear { pasteMonitor.map(NSEvent.removeMonitor) }
-        .sheet(isPresented: $addingModel) { AddModelView() }
         .task(id: draft) { await refreshSuggestions() }
     }
 
@@ -63,7 +60,7 @@ struct PromptBar: View {
             }
             .scrollIndicators(.never)
             if state.blindToImages {
-                Text("\(state.selectedModel ?? "Model ini") tidak bisa melihat gambar. Pilih model bertanda “gambar”.")
+                Text("\(state.selectedModel.map(ModelName.short) ?? "Model ini") tidak bisa melihat gambar. Pilih model bertanda “gambar”.")
                     .font(.system(size: 12)).foregroundStyle(Theme.warning)
             }
         }
@@ -207,7 +204,7 @@ struct PromptBar: View {
                         focused = true
                     }
                 }
-                option("Kelola skill…", icon: "gearshape") { choosingExtra = false; showSettings = true }
+                option("Kelola skill…", icon: "gearshape") { choosingExtra = false; state.settings = .skills }
             }
             .menu(width: 280)
         }
@@ -216,7 +213,7 @@ struct PromptBar: View {
     private var modelButton: some View {
         Button { choosingModel.toggle() } label: {
             HStack(spacing: 5) {
-                Text(state.selectedModel ?? "Belum ada model").lineLimit(1).truncationMode(.middle)
+                Text(state.selectedModel.map(ModelName.short) ?? "Belum ada model").lineLimit(1).truncationMode(.middle)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.muted)
             }
             .font(.system(size: 13))
@@ -226,13 +223,17 @@ struct PromptBar: View {
         .popover(isPresented: $choosingModel, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(state.models) { model in
-                    option(model.name, detail: tags(model), checked: state.selectedModel == model.name) {
+                    option(model.title, detail: tags(model), checked: state.selectedModel == model.name) {
                         state.selectedModel = model.name
                         choosingModel = false
                     }
                 }
                 Divider().padding(.vertical, 4)
-                option("Tambah model…", icon: "arrow.down.circle") { choosingModel = false; addingModel = true }
+                option("Cari model di Hugging Face…", icon: "magnifyingglass") {
+                    choosingModel = false
+                    state.browsesHub = true
+                    state.settings = .models
+                }
                 option("Muat ulang daftar", icon: "arrow.clockwise") { state.command(.listModels) }
             }
             .menu(width: 280)
@@ -273,7 +274,7 @@ struct PromptBar: View {
                         .help(locked ? "Model ini selalu berpikir." : thinks ? "Matikan agar jawaban lebih cepat." : "Model ini tidak bisa berpikir.")
                     Toggle("Tampilkan proses berpikir", isOn: $state.showsProcess)
                 }
-                .toggleStyle(Switch())
+                .toggleStyle(RowSwitch())
                 .padding(.horizontal, 10).frame(height: 32)
             }
             .menu(width: 290)
@@ -342,39 +343,6 @@ struct PromptBar: View {
     }
 }
 
-struct AddModelView: View {
-    @Environment(AppState.self) private var state
-    @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Tambah model").font(.headline)
-            Text("Ketik nama model Ollama, misalnya qwen3:4b. Ukurannya bisa beberapa GB.")
-                .foregroundStyle(Theme.muted)
-            TextField("nama:tag", text: $name).onSubmit(pull)
-            if let pull = state.pull {
-                ProgressView(value: pull.total > 0 ? min(1, Double(pull.completed) / Double(pull.total)) : nil)
-                Text("\(pull.name): \(pull.status)").font(.caption)
-            }
-            if let banner = state.errorBanner { Text(banner.message).foregroundStyle(Theme.warning) }
-            HStack {
-                Spacer()
-                Button { dismiss() } label: { Text("Tutup").chip() }.buttonStyle(Ghost(filled: true))
-                Button(action: pull) { Text("Unduh").chip() }.buttonStyle(Solid())
-                    .disabled(name.isEmpty || state.pull != nil)
-            }
-        }
-        .padding(20)
-        .frame(width: 420)
-    }
-
-    private func pull() {
-        let name = name.trimmingCharacters(in: .whitespaces)
-        if !name.isEmpty, state.pull == nil { state.command(.pullModel(name: name)) }
-    }
-}
-
 private extension Effort {
     var detail: String {
         switch self {
@@ -383,17 +351,6 @@ private extension Effort {
         case .high: "Teliti, sampai 50 langkah"
         case .extra: "Mendalam, sampai 100 langkah"
         case .max: "Usaha penuh, sampai 200 langkah"
-        }
-    }
-}
-
-/// A switch at the right edge of its row.
-private struct Switch: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack {
-            configuration.label
-            Spacer()
-            Toggle(isOn: configuration.$isOn) { configuration.label }.labelsHidden().toggleStyle(.switch).controlSize(.mini).tint(Theme.muted)
         }
     }
 }

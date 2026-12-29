@@ -47,11 +47,7 @@ public struct Banner: Equatable, Sendable {
     }
 }
 
-public struct PullProgress: Equatable, Sendable {
-    public let name: String
-    public let status: String
-    public let completed, total: Int64
-}
+public enum SettingsTab: String, CaseIterable, Sendable { case server, models, skills, mcp }
 
 public enum PanelTab: String, CaseIterable, Sendable { case artifacts, changes, files }
 
@@ -62,7 +58,21 @@ public final class AppState {
     public private(set) var items: [ChatItem] = []
     public private(set) var models: [ModelInfo] = []
     public private(set) var skills: [SkillInfo] = []
-    public private(set) var pull: PullProgress?
+    /// Downloads that run or failed, oldest first.
+    public private(set) var pulls: [Pull] = []
+    /// The page of the settings on screen; `nil` when closed.
+    public var settings: SettingsTab?
+    /// Whether the model page shows Hugging Face instead of what is installed.
+    public var browsesHub = false
+    public var hubSearch = HubSearch()
+    public private(set) var hubModels: [HubModel] = []
+    public private(set) var hubError: String?
+    public private(set) var hubDetails: [String: HubDetail] = [:]
+    public private(set) var isSearchingHub = false
+    /// Counts searches, so that late answers to earlier ones can be told apart.
+    private var hubRequest = 0
+    private var hubNext: String?
+    private var searched: HubSearch?
     public var selectedModel: String?
     public private(set) var server: ServerInfo?
     public private(set) var loaded: [LoadedModel] = []
@@ -158,10 +168,65 @@ public final class AppState {
         running = []
         permissions = [:]
         stale = []
-        pull = nil
+        for i in pulls.indices where pulls[i].failure == nil { pulls[i].failure = "Unduhan terputus." }
+        isSearchingHub = false
+        searched = nil
+        hubDetails = hubDetails.filter { $0.value != .loading }
         start()
         if let id = currentChat?.id { transmit(.openChat(chatId: id)) }
     }
+
+    public func searchHub() {
+        hubModels = []
+        hubNext = nil
+        searched = hubSearch
+        askHub()
+    }
+
+    /// Does nothing when the list already answers the current search.
+    public func searchHubIfNeeded() {
+        if searched != hubSearch || hubError != nil { searchHub() }
+    }
+
+    public func moreFromHub() {
+        if hubNext != nil, !isSearchingHub { askHub() }
+    }
+
+    private func askHub() {
+        hubRequest += 1
+        isSearchingHub = true
+        hubError = nil
+        let most = hubSearch.fits ? ModelFit.maxBillions(memory: SystemMemory.read().total) : nil
+        transmit(.searchHub(request: hubRequest, hubSearch, maxBillions: most, next: hubNext))
+    }
+
+    public func loadHubFiles(_ id: String) {
+        switch hubDetails[id] {
+        case .loading, .files: return
+        case nil, .failed: break
+        }
+        hubDetails[id] = .loading
+        transmit(.hubFiles(id: id))
+    }
+
+    public func isInstalled(_ name: String) -> Bool {
+        models.contains { $0.name.lowercased() == name.lowercased() }
+    }
+
+    public func download(_ name: String, size: Int64 = 0) {
+        if let i = pulls.firstIndex(where: { $0.name == name }) {
+            if pulls[i].failure == nil { return }
+            pulls[i].failure = nil
+        } else {
+            pulls.append(Pull(name: name, total: size))
+        }
+        transmit(.pullModel(name: name, size: size > 0 ? size : pulls.first { $0.name == name }?.total ?? 0))
+    }
+
+    public func cancelDownload(_ name: String) { transmit(.cancelPull(name: name)) }
+
+    /// Clears a failed download from the list.
+    public func dismissDownload(_ name: String) { pulls.removeAll { $0.name == name && $0.failure != nil } }
 
     public func send(text: String) {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -204,11 +269,27 @@ public final class AppState {
         switch event {
         case .models(let list):
             models = list
-            pull = nil
             if errorBanner?.code == "ollama_down" { errorBanner = nil }
             if !list.contains(where: { $0.name == selectedModel }) { selectedModel = list.first?.name }
-        case .pullProgress(let name, let status, let completed, let total):
-            pull = PullProgress(name: name, status: status, completed: completed, total: total)
+        case .pullProgress(let name, let completed, let total):
+            guard let i = pulls.firstIndex(where: { $0.name == name }) else { return }
+            pulls[i].completed = completed
+            pulls[i].total = total
+        case .pullDone(let name, let outcome, let message):
+            if outcome == "failed", let i = pulls.firstIndex(where: { $0.name == name }) {
+                pulls[i].failure = message
+            } else {
+                pulls.removeAll { $0.name == name }
+            }
+        case .hub(let request, let found, let next, let error):
+            guard request == hubRequest else { return }
+            isSearchingHub = false
+            hubError = error
+            if error == nil { hubNext = next }
+            // Rankings move between two pages, so a model may come twice.
+            hubModels += found.filter { new in !hubModels.contains { $0.id == new.id } }
+        case .hubFiles(let id, let files, let error):
+            hubDetails[id] = error.map { .failed($0) } ?? .files(files)
         case .chats(let list):
             let had = currentChat.map { current in chats.contains { $0.id == current.id } } ?? false
             chats = list
@@ -307,7 +388,6 @@ public final class AppState {
         case .error(let id, let code, let message):
             // "busy" and "warning" are notices; the turn goes on.
             if let id, code != "busy", code != "warning" { finish(id) }
-            pull = nil
             if id == nil || id == currentChat?.id {
                 errorBanner = Banner(chatId: id, code: code, message: message)
             }

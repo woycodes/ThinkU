@@ -4,7 +4,6 @@ import ThinkUKit
 
 struct ChatView: View {
     @Environment(AppState.self) private var state
-    @Binding var showSettings: Bool
     @Binding var showSidebar: Bool
 
     var body: some View {
@@ -75,8 +74,8 @@ struct ChatView: View {
     private var bottom: some View {
         VStack(spacing: 10) {
             if let permission = state.pendingPermission { PermissionCard(permission: permission).id(permission.requestId) }
-            if let banner = state.errorBanner { BannerView(banner: banner, showSettings: $showSettings) }
-            PromptBar(showSettings: $showSettings)
+            if let banner = state.errorBanner { BannerView(banner: banner) }
+            PromptBar()
         }
         .frame(maxWidth: Theme.width)
         .padding(.horizontal, 24)
@@ -131,7 +130,6 @@ struct PermissionCard: View {
 struct BannerView: View {
     @Environment(AppState.self) private var state
     let banner: Banner
-    @Binding var showSettings: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -145,7 +143,7 @@ struct BannerView: View {
             }
             Spacer()
             if banner.code == "ollama_down" {
-                Button { showSettings = true } label: { Text("Setting").chip() }.buttonStyle(Ghost(filled: true))
+                Button { state.settings = .server } label: { Text("Setting").chip() }.buttonStyle(Ghost(filled: true))
             }
             if ["ollama_down", "model_missing", "out_of_memory", "other"].contains(banner.code) {
                 Button { state.retry() } label: { Text("Coba lagi").chip() }.buttonStyle(Ghost(filled: true))

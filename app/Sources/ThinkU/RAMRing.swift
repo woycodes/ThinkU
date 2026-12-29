@@ -43,7 +43,7 @@ struct RAMRing: View {
                 row("Model di RAM", "tidak ada")
             } else {
                 ForEach(state.loaded) { model in
-                    row(model.name, "\(Format.bytes(model.size)) · GPU \(model.size > 0 ? model.sizeVram * 100 / model.size : 0)%")
+                    row(ModelName.short(model.name), "\(Format.bytes(model.size)) · GPU \(model.size > 0 ? model.sizeVram * 100 / model.size : 0)%")
                 }
             }
             Divider()

@@ -6,7 +6,6 @@ private let rowHeight: CGFloat = 36
 /// Chat history as a branched menu: work folders on a trunk, their chats on branches, and a bright line to the open chat.
 struct Sidebar: View {
     @Environment(AppState.self) private var state
-    @Binding var showSettings: Bool
     @State private var renaming: ChatSummary?
     @State private var deleting: ChatSummary?
     @State private var title = ""
@@ -23,7 +22,7 @@ struct Sidebar: View {
                 .padding(.top, 12)
                 .padding(.horizontal, 10)
             }
-            row("Setting", icon: "gearshape") { showSettings = true }
+            row("Setting", icon: "gearshape") { state.settings = .server }
                 .padding(.bottom, 10)
         }
         .background(Theme.sidebar)
