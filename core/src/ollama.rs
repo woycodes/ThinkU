@@ -3,6 +3,7 @@ use crate::store::Message;
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::time::Duration;
 
 #[derive(Debug)]
@@ -160,9 +161,15 @@ impl Ollama {
         Self::check(res).await.map(drop)
     }
 
+    /// Progress is over all parts seen so far; a model with pictures has several big ones.
     pub async fn pull(&self, name: &str, mut on_progress: impl FnMut(&str, u64, u64)) -> Result<(), OllamaError> {
+        let mut parts: HashMap<String, (u64, u64)> = HashMap::new();
         self.stream("/api/pull", &json!({ "model": name, "stream": true }), |v| {
-            on_progress(v["status"].as_str().unwrap_or(""), v["completed"].as_u64().unwrap_or(0), v["total"].as_u64().unwrap_or(0));
+            if let (Some(digest), Some(total)) = (v["digest"].as_str(), v["total"].as_u64()) {
+                parts.insert(digest.into(), (v["completed"].as_u64().unwrap_or(0), total));
+            }
+            let (completed, total) = parts.values().fold((0, 0), |sum, part| (sum.0 + part.0, sum.1 + part.1));
+            on_progress(v["status"].as_str().unwrap_or(""), completed, total);
         })
         .await
     }

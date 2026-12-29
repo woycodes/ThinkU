@@ -1,3 +1,4 @@
+use crate::hub::{HubFile, HubModel, Search};
 use crate::runner::{ServerSettings, Status};
 use crate::store::{Chat, Stats};
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,21 @@ pub enum Command {
         workdir: Option<String>,
     },
     ListSkills,
-    PullModel { name: String },
+    PullModel {
+        name: String,
+        /// How big it is, when known.
+        #[serde(default)]
+        size: u64,
+    },
+    CancelPull { name: String },
+    /// Looks for models on Hugging Face; `request` comes back with the answer.
+    SearchHub {
+        request: u64,
+        #[serde(flatten)]
+        search: Search,
+    },
+    /// The downloads one Hugging Face model offers.
+    HubFiles { id: String },
     OpenChat { chat_id: String },
     DeleteChat { chat_id: String },
     Stop { chat_id: String },
@@ -127,6 +142,16 @@ fn yes() -> bool {
 pub enum Event {
     Models { models: Vec<ModelInfo> },
     PullProgress { name: String, status: String, completed: u64, total: u64 },
+    /// `outcome` is "done", "stopped" or "failed".
+    PullDone { name: String, outcome: String, message: String },
+    Hub {
+        request: u64,
+        models: Vec<HubModel>,
+        /// Where the next page starts.
+        next: Option<String>,
+        error: Option<String>,
+    },
+    HubFiles { id: String, files: Vec<HubFile>, error: Option<String> },
     Chats { chats: Vec<ChatSummary> },
     Chat { chat: Chat },
     Skills { skills: Vec<SkillInfo> },

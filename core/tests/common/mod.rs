@@ -84,19 +84,24 @@ pub fn rg_bin() -> PathBuf {
 }
 
 pub fn start(url: &str) -> App {
-    launch(url, None)
+    launch(url, None, None)
+}
+
+/// With `url` in place of Hugging Face, and no Ollama.
+pub fn start_with_hub(url: &str) -> App {
+    launch("http://127.0.0.1:1", None, Some(url.into()))
 }
 
 /// With the search tools the app has when ripgrep is bundled.
 pub fn start_searching(url: &str) -> App {
-    launch(url, Some(rg_bin()))
+    launch(url, Some(rg_bin()), None)
 }
 
-fn launch(url: &str, rg_bin: Option<PathBuf>) -> App {
+fn launch(url: &str, rg_bin: Option<PathBuf>, hub_url: Option<String>) -> App {
     let dir = tempfile::tempdir().unwrap();
     let (mine, theirs) = tokio::io::duplex(1 << 20);
     let (read, write) = tokio::io::split(theirs);
-    let cfg = Config { data_dir: dir.path().to_path_buf(), ollama_url: Some(url.into()), ocd_bin: Some(ocd_bin()), rg_bin, ..Default::default() };
+    let cfg = Config { data_dir: dir.path().to_path_buf(), ollama_url: Some(url.into()), ocd_bin: Some(ocd_bin()), rg_bin, hub_url, ..Default::default() };
     let core = tokio::spawn(run(BufReader::new(read), write, cfg));
     let (read, input) = tokio::io::split(mine);
     App { dir, work: tempfile::tempdir().unwrap(), input, output: BufReader::new(read).lines(), core, seen: vec![] }

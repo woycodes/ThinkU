@@ -1,4 +1,5 @@
 use crate::agent::{run_turn, Ctx, Pending};
+use crate::hub::Hub;
 use crate::ocd::{self, Ocd};
 use crate::runner::{Runner, ServerSettings, Status};
 use crate::ollama::{Ollama, OllamaError};
@@ -27,6 +28,8 @@ pub struct Config {
     pub rg_bin: Option<PathBuf>,
     /// Where models go until the user picks another folder.
     pub models_dir: Option<PathBuf>,
+    /// In place of Hugging Face, for tests.
+    pub hub_url: Option<String>,
 }
 
 #[derive(Clone)]
@@ -86,6 +89,9 @@ struct Server {
     events: UnboundedSender<Event>,
     pending: Pending,
     turns: HashMap<String, Turn>,
+    /// Downloads by model name.
+    pulls: HashMap<String, Turn>,
+    hub: Hub,
     server: ServerSettings,
     default_models: String,
     /// Absent when the caller supplied its own Ollama.
@@ -301,6 +307,37 @@ impl Server {
         self.turns.insert(id, Turn { cancel, task });
     }
 
+    /// Downloads in the background. What was fetched stays on disk, so a stopped download can go on later.
+    fn pull(&mut self, name: String, size: u64) {
+        if self.pulls.get(&name).is_some_and(|p| !p.task.is_finished()) {
+            return;
+        }
+        let (ollama, settings, events) = (self.ollama.clone(), self.settings.clone(), self.events.clone());
+        let context = self.server.context_length;
+        let cancel = CancellationToken::new();
+        let (stopped, id) = (cancel.clone(), name.clone());
+        let task = tokio::spawn(async move {
+            let progress = |status: &str, completed, total: u64| {
+                let _ = events.send(Event::PullProgress { name: name.clone(), status: status.into(), completed, total: total.max(size) });
+            };
+            progress("", 0, 0);
+            let result = tokio::select! {
+                _ = stopped.cancelled() => None,
+                result = ollama.pull(&name, progress) => Some(result),
+            };
+            let (outcome, message) = match result {
+                None => ("stopped", String::new()),
+                Some(Ok(())) => {
+                    send_models(ollama, settings, context, events.clone()).await;
+                    ("done", String::new())
+                }
+                Some(Err(e)) => ("failed", e.to_string()),
+            };
+            let _ = events.send(Event::PullDone { name, outcome: outcome.into(), message });
+        });
+        self.pulls.insert(id, Turn { cancel, task });
+    }
+
     /// Drops the engine's copy of a conversation.
     fn forget(&self, chat_id: &str) {
         let session = self.store.load(chat_id).ok().and_then(|c| c.session);
@@ -319,19 +356,30 @@ impl Server {
     async fn handle(&mut self, command: Command) {
         match command {
             Command::ListModels => self.models(),
-            Command::PullModel { name } => {
-                let (ollama, settings, events) = (self.ollama.clone(), self.settings.clone(), self.events.clone());
-                let default_ctx = self.server.context_length;
+            Command::PullModel { name, size } => self.pull(name, size),
+            Command::CancelPull { name } => {
+                if let Some(pull) = self.pulls.get(&name) {
+                    pull.cancel.cancel();
+                }
+            }
+            Command::SearchHub { request, search } => {
+                let (hub, events) = (self.hub.clone(), self.events.clone());
                 tokio::spawn(async move {
-                    let result = ollama
-                        .pull(&name, |status, completed, total| {
-                            let _ = events.send(Event::PullProgress { name: name.clone(), status: status.into(), completed, total });
-                        })
-                        .await;
-                    match result {
-                        Ok(()) => send_models(ollama, settings, default_ctx, events).await,
-                        Err(e) => ollama_error(&events, None, e),
-                    }
+                    let (models, next, error) = match hub.search(&search).await {
+                        Ok((models, next)) => (models, next, None),
+                        Err(e) => (vec![], None, Some(e)),
+                    };
+                    let _ = events.send(Event::Hub { request, models, next, error });
+                });
+            }
+            Command::HubFiles { id } => {
+                let (hub, events) = (self.hub.clone(), self.events.clone());
+                tokio::spawn(async move {
+                    let (files, error) = match hub.files(&id).await {
+                        Ok(files) => (files, None),
+                        Err(e) => (vec![], Some(e)),
+                    };
+                    let _ = events.send(Event::HubFiles { id, files, error });
                 });
             }
             Command::ListChats => self.chats(),
@@ -505,6 +553,8 @@ pub async fn run(input: impl AsyncBufRead + Unpin, mut output: impl AsyncWrite +
         events,
         pending: Pending::default(),
         turns: HashMap::new(),
+        pulls: HashMap::new(),
+        hub: Hub::new(cfg.hub_url.as_deref()),
     };
     if server.server.auto_start {
         server.run_server(false, true);
