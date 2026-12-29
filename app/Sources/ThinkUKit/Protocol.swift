@@ -10,6 +10,7 @@ public enum CoreCommand: Sendable, Equatable {
     case listModels, listChats, listSkills, listMCP
     case newChat(workdir: String?)
     case pullModel(name: String, size: Int64), cancelPull(name: String)
+    case moveModels(path: String), cancelMove
     case searchHub(request: Int, HubSearch, maxBillions: Int?, next: String?), hubFiles(id: String)
     case openChat(chatId: String), deleteChat(chatId: String), stop(chatId: String)
     case renameChat(chatId: String, title: String)
@@ -42,6 +43,8 @@ public enum CoreCommand: Sendable, Equatable {
         case .listSkills: set("list_skills")
         case .pullModel(let name, let size): set("pull_model", ["name": name, "size": size])
         case .cancelPull(let name): set("cancel_pull", ["name": name])
+        case .moveModels(let path): set("move_models", ["path": path])
+        case .cancelMove: set("cancel_move")
         case .searchHub(let request, let search, let most, let next):
             set("search_hub", ["request": request, "query": search.query, "sort": search.sort.rawValue, "vision": search.vision,
                                "max_billions": most as Any? ?? NSNull(), "next": next as Any? ?? NSNull()])
@@ -229,6 +232,8 @@ public enum CoreEvent: Sendable {
     case mcp([MCPServer])
     case turnDone(chatId: String, reason: String)
     case reload(chatId: String)
+    case moveProgress(completed: Int64, total: Int64)
+    case moveDone(outcome: String, message: String)
     case error(chatId: String?, code: String, message: String)
     case phase(chatId: String, phase: String)
     case stats(chatId: String, Stats)
@@ -265,6 +270,8 @@ public enum CoreEvent: Sendable {
         case "server":
             return .server(ServerInfo(status: try need(e.status), version: try need(e.version), log: try need(e.log), settings: try need(e.settings)))
         case "pull_progress": return .pullProgress(name: try need(e.name), status: try need(e.status), completed: try need(e.completed), total: try need(e.total))
+        case "move_progress": return .moveProgress(completed: try need(e.completed), total: try need(e.total))
+        case "move_done": return .moveDone(outcome: try need(e.outcome), message: try need(e.message))
         case "pull_done": return .pullDone(name: try need(e.name), outcome: try need(e.outcome), message: try need(e.message))
         case "hub":
             return .hub(request: try need(e.request), models: try decoder.decode(Models<HubModel>.self, from: data).models, next: e.next, error: e.error)

@@ -33,6 +33,8 @@ Setting → Server.
 
 Model baru dicari dan diunduh dari Hugging Face di Setting → Model → Jelajahi Hugging Face.
 
+Folder model dipindahkan dari Setting → Model → Terpasang → Pindahkan…
+
 ## Susunan
 
 - `core/` — inti (Rust): `cargo test --manifest-path core/Cargo.toml` (memakai ocd dan ripgrep yang sudah dibangun)

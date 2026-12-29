@@ -1,5 +1,6 @@
 use crate::agent::{run_turn, Ctx, Pending};
 use crate::hub::Hub;
+use crate::relocate;
 use crate::ocd::{self, Ocd};
 use crate::runner::{Runner, ServerSettings, Status};
 use crate::ollama::{Ollama, OllamaError};
@@ -98,6 +99,22 @@ struct Server {
     runner: Option<Runner>,
     ocd: Option<Ocd>,
     external_url: String,
+    /// The move of the models folder under way, and where its result comes back.
+    moving: Option<Move>,
+    moved: UnboundedSender<Moved>,
+}
+
+struct Move {
+    cancel: CancellationToken,
+    task: JoinHandle<()>,
+    /// Whether our server was up and should come back.
+    restart: bool,
+}
+
+struct Moved {
+    from: PathBuf,
+    to: String,
+    result: Result<Option<relocate::Moved>, String>,
 }
 
 fn url(server: &ServerSettings) -> String {
@@ -338,6 +355,79 @@ impl Server {
         self.pulls.insert(id, Turn { cancel, task });
     }
 
+    fn move_done(&self, outcome: &str, message: impl Into<String>) {
+        self.emit(Event::MoveDone { outcome: outcome.into(), message: message.into() });
+    }
+
+    fn move_models(&mut self, to: String) {
+        let refuse = if self.moving.is_some() {
+            Some("Model sedang dipindahkan.")
+        } else if self.pulls.values().any(|p| !p.task.is_finished()) {
+            Some("Tunggu unduhan selesai, atau batalkan dulu.")
+        } else if self.turns.values().any(|t| !t.task.is_finished()) {
+            Some("Tunggu jawaban chat selesai, atau hentikan dulu.")
+        } else if self.runner.as_ref().is_some_and(|r| r.status().0 == Status::External) {
+            Some("Ada Ollama lain yang sedang berjalan. Matikan dulu, lalu jalankan server dari ThinkU.")
+        } else {
+            None
+        };
+        if let Some(why) = refuse {
+            return self.move_done("failed", why);
+        }
+        let restart = self.runner.as_ref().is_some_and(|r| matches!(r.status().0, Status::Running | Status::Starting));
+        let (runner, events, moved) = (self.runner.clone(), self.events.clone(), self.moved.clone());
+        let from = PathBuf::from(&self.server.models_dir);
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let task = tokio::spawn(async move {
+            // Ollama must not write to, or tidy, a folder that is being moved.
+            if let Some(runner) = runner {
+                runner.stop().await;
+            }
+            let (source, target) = (from.clone(), PathBuf::from(&to));
+            let result = tokio::task::spawn_blocking(move || {
+                let mut sent = std::time::Instant::now();
+                relocate::copy(&source, &target, true, &stop, |completed, total| {
+                    if completed == 0 || completed == total || sent.elapsed().as_millis() >= 250 {
+                        sent = std::time::Instant::now();
+                        let _ = events.send(Event::MoveProgress { completed, total });
+                    }
+                })
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = moved.send(Moved { from, to, result });
+        });
+        self.moving = Some(Move { cancel, task, restart });
+    }
+
+    /// Switches to the new folder, and only then empties the old one.
+    async fn finish_move(&mut self, moved: Moved) {
+        let Some(job) = self.moving.take() else { return };
+        let (outcome, message) = match moved.result {
+            Ok(Some(files)) => {
+                let mut next = self.server.clone();
+                next.models_dir = moved.to;
+                match self.settings.set_server(&next) {
+                    Ok(()) => {
+                        self.server = next;
+                        relocate::clear(&moved.from, files);
+                        ("done", String::new())
+                    }
+                    Err(e) => ("failed", format!("Setelan tidak bisa disimpan: {e}")),
+                }
+            }
+            Ok(None) => ("stopped", String::new()),
+            Err(e) => ("failed", e),
+        };
+        self.move_done(outcome, message);
+        if job.restart {
+            self.run_server(false, true);
+        } else {
+            self.report_server().await;
+        }
+    }
+
     /// Drops the engine's copy of a conversation.
     fn forget(&self, chat_id: &str) {
         let session = self.store.load(chat_id).ok().and_then(|c| c.session);
@@ -354,12 +444,30 @@ impl Server {
     }
 
     async fn handle(&mut self, command: Command) {
+        // These would use or restart Ollama in the middle of a move.
+        if self.moving.is_some() {
+            use Command::*;
+            if matches!(command, PullModel { .. } | Send { .. } | Retry { .. } | SetServer { .. } | RestartServer | StopServer | DeleteModel { .. }) {
+                // Named, so the chat stops waiting for an answer.
+                let chat = match &command {
+                    Send { chat_id, .. } | Retry { chat_id, .. } => Some(chat_id.clone()),
+                    _ => None,
+                };
+                return error(&self.events, chat, "other", "Model sedang dipindahkan. Tunggu sampai selesai.");
+            }
+        }
         match command {
             Command::ListModels => self.models(),
             Command::PullModel { name, size } => self.pull(name, size),
             Command::CancelPull { name } => {
                 if let Some(pull) = self.pulls.get(&name) {
                     pull.cancel.cancel();
+                }
+            }
+            Command::MoveModels { path } => self.move_models(path),
+            Command::CancelMove => {
+                if let Some(job) = &self.moving {
+                    job.cancel.cancel();
                 }
             }
             Command::SearchHub { request, search } => {
@@ -540,7 +648,10 @@ pub async fn run(input: impl AsyncBufRead + Unpin, mut output: impl AsyncWrite +
     };
     let base = if external_url.is_empty() { url(&server_settings) } else { external_url.clone() };
     let ocd = cfg.ocd_bin.map(|bin| Ocd::new(bin, cfg.data_dir.join("ocd"), cfg.rg_bin));
+    let (moved, mut moves) = unbounded_channel();
     let mut server = Server {
+        moving: None,
+        moved,
         ollama: Ollama::new(&base),
         skills: Skills::new(&cfg.data_dir.join("skills")),
         store: Store::new(&cfg.data_dir),
@@ -560,11 +671,24 @@ pub async fn run(input: impl AsyncBufRead + Unpin, mut output: impl AsyncWrite +
         server.run_server(false, true);
     }
     let mut lines = input.lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = tokio::select! {
+            line = lines.next_line() => line,
+            Some(moved) = moves.recv() => {
+                server.finish_move(moved).await;
+                continue;
+            }
+        };
+        let Ok(Some(line)) = line else { break };
         match serde_json::from_str::<Command>(&line) {
             Ok(command) => server.handle(command).await,
             Err(e) => error(&server.events, None, "other", format!("Perintah tidak dikenali: {e}")),
         }
+    }
+    // Quitting in the middle of a move undoes it; the old folder is still whole.
+    if let Some(job) = server.moving.take() {
+        job.cancel.cancel();
+        let _ = job.task.await;
     }
     let ids: Vec<String> = server.turns.keys().cloned().collect();
     for id in ids {

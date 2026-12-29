@@ -84,6 +84,7 @@ struct SettingsView: View {
         switch tab {
         case .server: return state.server.map { ServerSettingsView.label($0.status) } ?? "Memeriksa…"
         case .models:
+            if state.move != nil { return "Memindahkan…" }
             let running = state.pulls.count { $0.failure == nil }
             return running > 0 ? "Mengunduh \(running)" : "\(state.models.count) terpasang"
         case .skills: return "\(state.skills.count { $0.enabled }) aktif"

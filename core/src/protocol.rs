@@ -20,6 +20,9 @@ pub enum Command {
         size: u64,
     },
     CancelPull { name: String },
+    /// Moves the models to another folder and uses that one from then on.
+    MoveModels { path: String },
+    CancelMove,
     /// Looks for models on Hugging Face; `request` comes back with the answer.
     SearchHub {
         request: u64,
@@ -144,6 +147,9 @@ pub enum Event {
     PullProgress { name: String, status: String, completed: u64, total: u64 },
     /// `outcome` is "done", "stopped" or "failed".
     PullDone { name: String, outcome: String, message: String },
+    MoveProgress { completed: u64, total: u64 },
+    /// `outcome` is "done", "stopped" or "failed".
+    MoveDone { outcome: String, message: String },
     Hub {
         request: u64,
         models: Vec<HubModel>,

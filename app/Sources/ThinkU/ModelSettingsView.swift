@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import ThinkUKit
 
@@ -5,6 +6,7 @@ struct ModelSettingsView: View {
     @Environment(AppState.self) private var state
     @State private var deleting: ModelInfo?
     @State private var name = ""
+    @State private var target: String?
 
     var body: some View {
         @Bindable var state = state
@@ -15,7 +17,14 @@ struct ModelSettingsView: View {
                     ForEach(state.pulls) { PullRow(pull: $0) }
                 }
             }
+            if state.move != nil || state.moveFailure != nil { MoveRow() }
             if state.browsesHub { HubBrowser() } else { installed }
+        }
+        .onAppear { state.command(.getServer) }
+        .confirmationDialog("Pindahkan model ke folder ini?", isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }), presenting: target) { path in
+            Button("Pindahkan") { state.moveModels(to: path) }
+        } message: { path in
+            Text("\(path)\n\nFile disalin dulu, dan yang lama baru dihapus setelah semuanya berhasil. Ollama berhenti sebentar. Aplikasi lain yang memakai folder lama tidak akan menemukan modelnya lagi.")
         }
         .confirmationDialog("Hapus model ini?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { model in
             Button("Hapus permanen", role: .destructive) { state.command(.deleteModel(name: model.name)) }
@@ -32,12 +41,30 @@ struct ModelSettingsView: View {
                 ForEach(state.models) { row($0) }
             }
         }
+        if let folder = state.server?.settings.modelsDir {
+            SettingsGroup("Penyimpanan") {
+                SettingsRow("Folder model", folder) {
+                    Button(action: chooseFolder) { Text("Pindahkan…").small() }.buttonStyle(Ghost(filled: true, radius: 8))
+                        .disabled(state.move != nil || state.pulls.contains { $0.failure == nil })
+                }
+            }
+        }
         SettingsGroup("Unduh dengan nama Ollama") {
             HStack(spacing: 10) {
                 TextField("Nama model", text: $name, prompt: .hint("qwen3:4b")).field().onSubmit(download)
                 Button(action: download) { Text("Unduh").small() }.buttonStyle(Solid()).disabled(typed.isEmpty)
             }
         }
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Pilih"
+        panel.message = "Pilih atau buat folder untuk menyimpan model."
+        if panel.runModal() == .OK, let path = panel.url?.path { target = path }
     }
 
     private func row(_ model: ModelInfo) -> some View {
@@ -67,6 +94,35 @@ struct ModelSettingsView: View {
         guard !typed.isEmpty else { return }
         state.download(typed)
         name = ""
+    }
+}
+
+private struct MoveRow: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        SettingsGroup("Pindah folder model", note: state.move == nil ? nil : "Menutup ThinkU membatalkan pemindahan; folder lama tetap utuh.") {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 10) {
+                    if let move = state.move {
+                        Text(move.target).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(move.target)
+                        Spacer()
+                        if move.total > 0 {
+                            Text("\(Format.file(move.completed)) dari \(Format.file(move.total)) · \(Int((move.fraction ?? 0) * 100))%")
+                                .font(.caption).monospacedDigit().foregroundStyle(Theme.muted)
+                        }
+                        Button { state.cancelMove() } label: { Text("Batalkan").small() }.buttonStyle(Ghost(filled: true, radius: 8))
+                    } else if let failure = state.moveFailure {
+                        Text(failure).font(.caption).foregroundStyle(Theme.warning).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button { state.dismissMoveFailure() } label: { Text("Tutup").small() }.buttonStyle(Ghost(radius: 8))
+                    }
+                }
+                if let move = state.move {
+                    ProgressView(value: move.fraction).progressViewStyle(.linear).tint(Theme.ink).accessibilityLabel("Memindahkan model")
+                }
+            }
+        }
     }
 }
 

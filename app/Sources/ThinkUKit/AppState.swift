@@ -60,6 +60,8 @@ public final class AppState {
     public private(set) var skills: [SkillInfo] = []
     /// Downloads that run or failed, oldest first.
     public private(set) var pulls: [Pull] = []
+    public private(set) var move: ModelMove?
+    public private(set) var moveFailure: String?
     /// The page of the settings on screen; `nil` when closed.
     public var settings: SettingsTab?
     /// Whether the model page shows Hugging Face instead of what is installed.
@@ -169,12 +171,23 @@ public final class AppState {
         permissions = [:]
         stale = []
         for i in pulls.indices where pulls[i].failure == nil { pulls[i].failure = "Unduhan terputus." }
+        if move != nil { (move, moveFailure) = (nil, "Pemindahan terputus. Folder lama masih utuh.") }
         isSearchingHub = false
         searched = nil
         hubDetails = hubDetails.filter { $0.value != .loading }
         start()
         if let id = currentChat?.id { transmit(.openChat(chatId: id)) }
     }
+
+    public func moveModels(to path: String) {
+        guard move == nil else { return }
+        (move, moveFailure) = (ModelMove(target: path), nil)
+        transmit(.moveModels(path: path))
+    }
+
+    public func cancelMove() { transmit(.cancelMove) }
+
+    public func dismissMoveFailure() { moveFailure = nil }
 
     public func searchHub() {
         hubModels = []
@@ -282,6 +295,12 @@ public final class AppState {
             } else {
                 pulls.removeAll { $0.name == name }
             }
+        case .moveProgress(let completed, let total):
+            move?.completed = completed
+            move?.total = total
+        case .moveDone(let outcome, let message):
+            move = nil
+            if outcome == "failed" { moveFailure = message }
         case .hub(let request, let found, let next, let error):
             guard request == hubRequest else { return }
             isSearchingHub = false

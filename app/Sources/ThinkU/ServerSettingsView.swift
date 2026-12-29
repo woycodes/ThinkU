@@ -73,7 +73,7 @@ struct ServerSettingsView: View {
             Toggle("Jalankan server saat ThinkU dibuka", isOn: draft.autoStart)
         }
         SettingsGroup("Model") {
-            SettingsRow("Folder model", draft.wrappedValue.modelsDir) {
+            SettingsRow("Folder model", "\(draft.wrappedValue.modelsDir)\nHanya menunjuk folder lain. Untuk memindahkan file, buka Model.") {
                 Button { chooseFolder(draft) } label: { Text("Ganti…").small() }.buttonStyle(Ghost(filled: true, radius: 8))
             }
             SettingsRow("Panjang konteks", "Agent paling baik dengan 32k atau lebih, asal RAM cukup.") {

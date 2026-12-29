@@ -1,3 +1,4 @@
+pub mod relocate;
 pub mod agent;
 pub mod hub;
 pub mod mcp;

@@ -145,3 +145,23 @@ private func page(_ request: Int, _ ids: [String], next: String? = nil) throws -
     s.apply(try event(#"{"type":"pull_progress","name":"a","status":"writing manifest","completed":21388697990,"total":21388698551}"#))
     #expect(s.pulls[0].stage == .finishing)
 }
+
+@Test @MainActor func movingTheModelsShowsProgressUntilItEnds() throws {
+    let sent = Sent()
+    let s = state(sent)
+    s.moveModels(to: "/Volumes/X/model")
+    s.moveModels(to: "/lain")
+    #expect(sent.commands.count == 1 && sent.commands[0].contains("move_models") && s.move != nil)
+    s.apply(try event(#"{"type":"move_progress","completed":5,"total":10}"#))
+    #expect(s.move?.fraction == 0.5)
+    s.cancelMove()
+    #expect(sent.commands.last!.contains("cancel_move"))
+    s.apply(try event(#"{"type":"move_done","outcome":"stopped","message":""}"#))
+    #expect(s.move == nil && s.moveFailure == nil)
+    s.moveModels(to: "/a")
+    s.apply(try event(#"{"type":"move_done","outcome":"failed","message":"disk penuh"}"#))
+    #expect(s.move == nil && s.moveFailure == "disk penuh")
+    s.moveModels(to: "/b")
+    s.coreRestarted()
+    #expect(s.move == nil && s.moveFailure != nil)
+}

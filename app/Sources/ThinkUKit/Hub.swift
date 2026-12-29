@@ -111,6 +111,13 @@ public enum ModelName {
     public static func hub(_ id: String, tag: String) -> String { "hf.co/\(id):\(tag)" }
 }
 
+public struct ModelMove: Equatable, Sendable {
+    public let target: String
+    public var completed: Int64 = 0
+    public var total: Int64 = 0
+    public var fraction: Double? { total > 0 ? min(1, Double(completed) / Double(total)) : nil }
+}
+
 public struct Pull: Equatable, Sendable, Identifiable {
     public let name: String
     public var completed: Int64 = 0
