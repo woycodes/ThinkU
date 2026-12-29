@@ -430,7 +430,9 @@ impl Run<'_> {
     fn report(&mut self, payload: &Value) {
         let text = payload["text"].as_str().unwrap_or_default();
         let Some((head, rest)) = text.strip_prefix("<background-result").and_then(|t| t.split_once('>')) else { return };
-        let body = rest.trim_end().trim_end_matches("</background-result>").trim().to_string();
+        let body = rest.trim_end().trim_end_matches("</background-result>");
+        // Some models put their thoughts before the answer.
+        let body = body.rsplit("</think>").next().unwrap_or_default().trim().to_string();
         if let Some((_, child)) = self.children.iter_mut().find(|(session, _)| head.contains(session.as_str())) {
             child.report = Some(body);
         }

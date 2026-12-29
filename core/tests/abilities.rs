@@ -212,3 +212,13 @@ async fn a_new_chat_can_start_in_a_folder_and_the_list_says_where() {
     assert_eq!(a.until("chat").await["chat"]["workdir"], path.as_str());
     assert_eq!(a.until("chats").await["chats"][0]["workdir"], path.as_str());
 }
+
+#[tokio::test]
+async fn a_subagents_leaked_thoughts_are_not_shown() {
+    let s = ollama().await;
+    let mut a = start(&s.uri());
+    let id = a.chat_in_folder().await;
+    a.say(&id, &tool("subagent", json!({"agent": "general", "description": "x", "prompt": "BOCOR"}))).await;
+    assert_eq!(a.until("tool_end").await["output"], "halo");
+    a.until("turn_done").await;
+}
