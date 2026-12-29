@@ -16,6 +16,10 @@ fn models(dir: &Path) {
     write(dir, "blobs/sha256-bb-partial", "setengah");
     write(dir, "manifests/hf.co/u/x/Q4", "daftar");
     write(dir, "catatan.txt", "milik pengguna");
+    // Ollama 0.40 lists models by links into blobs, and keeps notes on them.
+    write(dir, "metadata/sha256-aa.json", "catatan model");
+    std::fs::create_dir_all(dir.join("manifests-v2/hf.co/u/x")).unwrap();
+    std::os::unix::fs::symlink("../../../../blobs/sha256-aa", dir.join("manifests-v2/hf.co/u/x/Q4")).unwrap();
 }
 
 #[test]
@@ -32,6 +36,11 @@ fn moves_what_is_ollamas_and_nothing_else() {
         clear(&from, moved);
         assert_eq!(std::fs::read_to_string(to.join("blobs/sha256-aa")).unwrap(), "isi model");
         assert_eq!(std::fs::read_to_string(to.join("manifests/hf.co/u/x/Q4")).unwrap(), "daftar");
+        let list = to.join("manifests-v2/hf.co/u/x/Q4");
+        assert_eq!(std::fs::read_link(&list).unwrap(), Path::new("../../../../blobs/sha256-aa"));
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), "isi model");
+        assert_eq!(std::fs::read_to_string(to.join("metadata/sha256-aa.json")).unwrap(), "catatan model");
+        assert!(!from.join("manifests-v2").exists() && !from.join("metadata").exists());
         assert!(to.join("blobs/sha256-bb-partial").exists() && !to.join("catatan.txt").exists());
         assert!(!from.join("blobs").exists() && !from.join("manifests").exists() && from.join("catatan.txt").exists());
     }

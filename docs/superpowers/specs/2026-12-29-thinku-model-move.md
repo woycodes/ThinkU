@@ -1,6 +1,6 @@
 # Pindah folder model
 
-Setting → Model → Terpasang → **Pindahkan…** memindahkan `blobs/` dan `manifests/` ke folder pilihan pengguna.
+Setting → Model → Terpasang → **Pindahkan…** memindahkan `blobs/`, `manifests/`, `manifests-v2/` (symlink), dan `metadata/` ke folder pilihan pengguna.
 File lain di folder lama tidak disentuh.
 
 - Ollama milik ThinkU dihentikan dulu, lalu dijalankan lagi setelahnya.
