@@ -79,6 +79,11 @@ extension View {
     /// A label sized like the text buttons of the prompt bar.
     func chip() -> some View { padding(.horizontal, 10).frame(height: 32) }
 
+    /// The inside of a popover list.
+    func menu(width: CGFloat) -> some View {
+        padding(8).frame(width: width).foregroundStyle(Theme.ink).presentationBackground(Theme.surface)
+    }
+
     func card(radius: CGFloat = 16) -> some View {
         padding(14)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: radius))

@@ -81,7 +81,7 @@ private struct StepRow: View {
                     mark.frame(width: 14)
                     Text(step.label).lineLimit(1).truncationMode(.middle)
                     if let seconds = step.seconds, seconds > 0 {
-                        Text(Format.seconds(seconds)).monospacedDigit().foregroundStyle(.tertiary)
+                        Text(Format.seconds(seconds)).monospacedDigit().opacity(0.75)
                     }
                     if !step.detail.isEmpty {
                         Image(systemName: "chevron.right").font(.caption2)

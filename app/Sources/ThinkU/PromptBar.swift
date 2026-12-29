@@ -30,10 +30,11 @@ struct PromptBar: View {
                 editor
                 HStack(spacing: 4) {
                     plusButton
-                    modelButton
+                    modelButton.layoutPriority(1)
                     effortButton
-                    folderChip
-                    Spacer()
+                    // Without room the folder is still in the + menu and the history.
+                    ViewThatFits(in: .horizontal) { folderChip; Color.clear.frame(width: 0, height: 0) }
+                    Spacer(minLength: 0)
                     RAMRing().padding(.trailing, 6)
                     sendButton
                 }
@@ -195,6 +196,10 @@ struct PromptBar: View {
                 option("Lampirkan gambar atau dokumen…", icon: "paperclip") { choosingExtra = false; chooseFiles() }
                 option("Pilih folder kerja…", icon: "folder") { choosingExtra = false; chooseFolder() }
                     .disabled(state.isRunning)
+                if let folder = state.currentChat?.workdir {
+                    option("Lepas folder kerja", detail: folder, icon: "folder.badge.minus") { choosingExtra = false; setFolder(nil) }
+                        .disabled(state.isRunning)
+                }
                 ForEach(state.skills.filter(\.enabled)) { skill in
                     option("/\(skill.name)", detail: skill.description, icon: "wand.and.stars") {
                         draft = "/\(skill.name) " + draft
@@ -204,15 +209,14 @@ struct PromptBar: View {
                 }
                 option("Kelola skill…", icon: "gearshape") { choosingExtra = false; showSettings = true }
             }
-            .padding(8)
-            .frame(width: 280)
+            .menu(width: 280)
         }
     }
 
     private var modelButton: some View {
         Button { choosingModel.toggle() } label: {
             HStack(spacing: 5) {
-                Text(state.selectedModel ?? "Belum ada model").lineLimit(1)
+                Text(state.selectedModel ?? "Belum ada model").lineLimit(1).truncationMode(.middle)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.muted)
             }
             .font(.system(size: 13))
@@ -231,8 +235,7 @@ struct PromptBar: View {
                 option("Tambah model…", icon: "arrow.down.circle") { choosingModel = false; addingModel = true }
                 option("Muat ulang daftar", icon: "arrow.clockwise") { state.command(.listModels) }
             }
-            .padding(8)
-            .frame(width: 280)
+            .menu(width: 280)
         }
     }
 
@@ -249,7 +252,7 @@ struct PromptBar: View {
         let locked = state.currentModel?.alwaysThinks == true
         let thinks = state.currentModel?.supportsThinking != false
         return Button { choosingEffort.toggle() } label: {
-            Text(state.effort.title).font(.system(size: 13)).foregroundStyle(Theme.muted).chip()
+            Text(state.effort.title).font(.system(size: 13)).foregroundStyle(Theme.muted).fixedSize().chip()
         }
         .buttonStyle(Ghost())
         .help("Seberapa keras AI bekerja")
@@ -273,8 +276,7 @@ struct PromptBar: View {
                 .toggleStyle(Switch())
                 .padding(.horizontal, 10).frame(height: 32)
             }
-            .padding(8)
-            .frame(width: 290)
+            .menu(width: 290)
         }
     }
 
@@ -282,7 +284,7 @@ struct PromptBar: View {
         if let folder = state.currentChat?.workdir {
             HStack(spacing: 6) {
                 Image(systemName: "folder")
-                Text((folder as NSString).lastPathComponent).lineLimit(1)
+                Text((folder as NSString).lastPathComponent).lineLimit(1).fixedSize()
                 Button { setFolder(nil) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).frame(width: 18, height: 18) }
                     .buttonStyle(Ghost(radius: 6))
                     .disabled(state.isRunning)

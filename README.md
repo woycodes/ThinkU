@@ -43,6 +43,7 @@ terpisah dari opencode yang mungkin Anda pasang sendiri.
 ## Keamanan
 
 Menulis file, menjalankan perintah, mengakses internet, dan membaca di luar folder kerja selalu minta izin.
-Pencarian isi file juga minta izin kalau folder kerja memuat file `.env` atau symlink ke luar folder.
-Perintah yang Anda izinkan berjalan tanpa sandbox, dengan akses penuh akun Anda. ocd adalah proyek pihak
+Pencarian web mengirim kata kunci ke Exa, dan setiap alat MCP minta izin tiap kali dipakai. Subagent terikat izin
+yang sama. Pencarian isi file juga minta izin kalau folder kerja memuat file `.env` atau symlink ke luar folder.
+Server MCP lokal dan perintah yang Anda izinkan berjalan tanpa sandbox, dengan akses penuh akun Anda. ocd adalah proyek pihak
 ketiga yang masih muda; perbarui dengan sengaja, bukan otomatis.

@@ -93,8 +93,10 @@ struct Sidebar: View {
         .padding(.leading, 8).padding(.bottom, 10)
         // The trunk all folders hang from, lit beside the one in use.
         .background(alignment: .topLeading) {
-            Rectangle().fill(Theme.line).frame(width: 1.2)
-            if selected != nil { Capsule().fill(Theme.ink).frame(width: 2, height: 18).offset(x: -0.4, y: 6) }
+            ZStack(alignment: .topLeading) {
+                Rectangle().fill(Theme.line).frame(width: 1.2)
+                if selected != nil { Capsule().fill(Theme.ink).frame(width: 2, height: 18).offset(x: -0.4, y: 6) }
+            }
         }
     }
 
