@@ -98,6 +98,22 @@ fn instructions(effort: Effort) -> String {
     )
 }
 
+/// What to say when Ollama cannot load the model at all, as opposed to a passing hiccup.
+fn load_failure(error: &str) -> Option<(&'static str, String)> {
+    let loading = ["error loading model", "failed to load model", "llama-server process has terminated", "unable to load model", "requires more system memory"];
+    if !loading.iter().any(|sign| error.contains(sign)) {
+        return None;
+    }
+    let detail: String = error.lines().next().unwrap_or_default().chars().take(300).collect();
+    Some(if error.contains("memory") {
+        ("out_of_memory", format!("Model ini terlalu besar untuk RAM. Perkecil panjang konteks di Setting → Server, atau pilih model lain.\n{detail}"))
+    } else if error.contains("tensor") {
+        ("other", format!("Model ini tidak bisa dimuat: filenya tidak lengkap atau belum didukung Ollama. Pilih model lain.\n{detail}"))
+    } else {
+        ("other", format!("Model ini gagal dimuat. Lihat log di Setting → Server.\n{detail}"))
+    })
+}
+
 /// The message's files in ocd's format. Long documents are cut to what fits the model.
 fn files(message: Option<&Message>, num_ctx: u32) -> Result<Vec<Value>, String> {
     let limit = num_ctx as usize * 2;
@@ -376,6 +392,14 @@ pub async fn run_turn(ctx: &Ctx, chat: &mut Chat, model: &ModelInfo, config: Str
                 if steps >= ctx.effort.steps() && data["finish"] == "tool-calls" && stopping.is_none() {
                     run.interrupt().await;
                     stopping = Some("step_limit");
+                }
+            }
+            // A model that will not load fails the same way every time; waiting through retries only looks stuck.
+            "session.retry.scheduled" => {
+                if let Some((code, message)) = load_failure(data["error"]["message"].as_str().unwrap_or_default()) {
+                    run.interrupt().await;
+                    run.flush();
+                    return ctx.fail(&id, code, message);
                 }
             }
             "session.step.failed" => failure = data["error"]["message"].as_str().unwrap_or_default().to_string(),

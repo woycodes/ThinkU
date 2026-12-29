@@ -303,3 +303,28 @@ async fn an_example_env_file_does_not_make_search_ask() {
     let (asked, output) = search(&mut a, &id, "grep", json!({"pattern": "KUNCI"})).await;
     assert!(!asked && output.contains(".env.example"), "{asked} {output}");
 }
+
+#[tokio::test]
+async fn a_model_that_cannot_load_is_reported_at_once() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+    let s = wiremock::MockServer::start().await;
+    let why = "llama-server process has terminated: exit status 1: error loading model: check_tensor_dims: tensor 'per_layer_token_embd.weight' not found";
+    Mock::given(method("POST")).and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({"error":{"message":why,"type":"api_error"}}))).mount(&s).await;
+    Mock::given(method("GET")).and(path("/api/tags"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":[{"name":"m","size":1}]}))).mount(&s).await;
+    Mock::given(method("POST")).and(path("/api/show"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"capabilities":["tools"]}))).mount(&s).await;
+    let mut a = start(&s.uri());
+    let id = a.new_chat().await;
+    let asked = std::time::Instant::now();
+    a.say(&id, "halo").await;
+    let failed = a.until("error").await;
+    assert!(asked.elapsed() < std::time::Duration::from_secs(8), "{:?}", asked.elapsed());
+    let message = failed["message"].as_str().unwrap();
+    assert!(failed["chat_id"] == id.as_str() && message.contains("tidak lengkap") && message.contains("per_layer_token_embd"), "{message}");
+    let tries = requests(&s).await.len();
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(requests(&s).await.len(), tries, "mesin masih mencoba lagi");
+}
