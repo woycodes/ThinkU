@@ -71,7 +71,12 @@ async fn sizes_count_the_picture_part_and_leave_out_what_ollama_cannot_pull() {
         {"rfilename":"mmproj-F16.gguf","size":70},
         {"rfilename":"mtp-Chat-Q4_K.gguf","size":9},
         {"rfilename":"Chat-F16-00001-of-00002.gguf","size":900},
-        {"rfilename":"MTP/Chat-Q2_K.gguf","size":9}
+        {"rfilename":"MTP/Chat-Q2_K.gguf","size":9},
+        {"rfilename":"kecil/Chat-Q3_K_M.gguf","size":300},
+        {"rfilename":"kecil/tanpa-label.gguf","size":1},
+        {"rfilename":"dflash-Chat-Q5_K_M.gguf","size":9},
+        {"rfilename":"Chat-LoRA.gguf","size":1},
+        {"rfilename":"Chat-Engram-BF16.gguf","size":9}
     ]}))).await;
     get(&s, "/v2/a/Chat-GGUF/manifests/latest", ok(json!({"layers":[
         {"mediaType":"application/vnd.ollama.image.model","size":400},
@@ -81,7 +86,7 @@ async fn sizes_count_the_picture_part_and_leave_out_what_ollama_cannot_pull() {
     a.send(json!({"type":"hub_files","id":"a/Chat-GGUF"})).await;
     let files = a.until("hub_files").await;
     assert_eq!(files["files"], json!([
-        {"tag":"Q4_K_M","size_bytes":470}, {"tag":"Chat-abu-abu.gguf","size_bytes":570}, {"tag":"Q8_0","size_bytes":870}
+        {"tag":"Q3_K_M","size_bytes":370}, {"tag":"Q4_K_M","size_bytes":470}, {"tag":"Chat-abu-abu.gguf","size_bytes":570}, {"tag":"Q8_0","size_bytes":870}
     ]));
     assert_eq!((files["id"].as_str(), files["error"].as_str()), (Some("a/Chat-GGUF"), None));
 }

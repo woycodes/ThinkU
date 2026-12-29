@@ -54,6 +54,20 @@ public enum HubDetail: Sendable, Equatable {
     case loading
     case files([HubFile])
     case failed(String)
+
+    public func preview(memory: Int64) -> HubPreview? {
+        guard case .files(let files) = self else { return nil }
+        let sizes = files.map(\.sizeBytes)
+        guard let least = sizes.min(), let most = sizes.max() else { return nil }
+        let size = ModelFit.suggestion(in: files, memory: memory)?.sizeBytes ?? least
+        return HubPreview(size: size, range: least < most ? least...most : nil)
+    }
+}
+
+/// The sizes of a model in short: the one to pick, and the smallest to the largest.
+public struct HubPreview: Sendable, Equatable {
+    public let size: Int64
+    public let range: ClosedRange<Int64>?
 }
 
 /// How a model of some size gets along with this Mac's memory. An estimate: the context needs room as well.

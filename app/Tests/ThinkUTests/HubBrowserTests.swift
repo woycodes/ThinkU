@@ -44,12 +44,11 @@ private final class Offscreen: NSWindow {
     #expect(sent.commands.contains { $0.contains("search_hub") }, "browser harus langsung mencari")
     try event(#"{"type":"hub","request":1,"models":[{"id":"u/X-GGUF","downloads":1,"likes":2,"params":3,"context_length":4096,"tools":true,"vision":false,"gated":false,"updated":"2026-12-01"}],"next":null,"error":null}"#)
     try await Task.sleep(for: .milliseconds(500))
-    for y in stride(from: CGFloat(240), to: 330, by: 15) where !sent.commands.contains(where: { $0.contains("hub_files") }) {
-        try await click(450, y)
-    }
-    #expect(sent.commands.contains { $0.contains("hub_files") && $0.contains("u/X-GGUF") }, "baris model tidak bisa dibuka")
+    #expect(sent.commands.contains { $0.contains("hub_files") && $0.contains("u/X-GGUF") }, "ukuran harus diminta tanpa membuka baris")
     try event(#"{"type":"hub_files","id":"u/X-GGUF","files":[{"tag":"Q4_K_M","size_bytes":5}],"error":null}"#)
     try await Task.sleep(for: .milliseconds(500))
+    try await click(450, 270)
+    try await Task.sleep(for: .milliseconds(300))
     for y in stride(from: CGFloat(320), to: 480, by: 10) where state.pulls.isEmpty {
         for x in [CGFloat(715), 730, 745] where state.pulls.isEmpty { try await click(x, y) }
     }

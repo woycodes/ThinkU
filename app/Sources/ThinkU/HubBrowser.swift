@@ -96,9 +96,11 @@ private struct HubRow: View {
                     Spacer(minLength: 8)
                     HStack(spacing: 12) {
                         Label(Format.count(model.downloads), systemImage: "arrow.down.circle").help("Unduhan sebulan terakhir")
-                        Label(Format.count(model.likes), systemImage: "heart").help("Suka")
+                            .frame(width: 60, alignment: .leading)
+                        Label(Format.count(model.likes), systemImage: "heart").help("Suka").frame(width: 52, alignment: .leading)
                     }
                     .font(.caption).foregroundStyle(Theme.muted).labelStyle(Tight()).fixedSize()
+                    size.frame(width: 104, alignment: .trailing)
                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.muted).rotationEffect(.degrees(isOpen ? 90 : 0))
                 }
                 .padding(.horizontal, 14).padding(.vertical, 11)
@@ -112,6 +114,27 @@ private struct HubRow: View {
         }
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(isOpen ? Theme.line : Theme.border))
+        // Opening the row asks again if this failed.
+        .onAppear { if state.hubDetails[model.id] == nil { state.loadHubFiles(model.id) } }
+    }
+
+    @ViewBuilder private var size: some View {
+        let detail = state.hubDetails[model.id]
+        if let preview = detail?.preview(memory: Mac.memory) {
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(Format.file(preview.size)).fontWeight(.medium).monospacedDigit()
+                    .foregroundStyle(ModelFit.of(preview.size, memory: Mac.memory) == .tooBig ? Theme.warning : Theme.ink)
+                if let range = preview.range {
+                    Text(Format.range(range)).font(.caption).monospacedDigit().foregroundStyle(Theme.muted)
+                }
+            }
+            .lineLimit(1)
+            .help("Ukuran unduhan yang disarankan untuk Mac ini, lalu yang terkecil sampai terbesar")
+        } else if case .failed(let why) = detail {
+            Text("Tidak tersedia").font(.caption).foregroundStyle(Theme.muted).help(why)
+        } else {
+            RoundedRectangle(cornerRadius: 4).fill(Theme.raised).frame(width: 54, height: 12).accessibilityLabel("Memuat ukuran")
+        }
     }
 }
 

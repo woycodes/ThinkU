@@ -9,8 +9,10 @@ cargo build --release --manifest-path core/Cargo.toml
 swift build -c release --package-path app
 bin="$(swift build -c release --package-path app --show-bin-path)"
 
-out="$root/build/ThinkU.app/Contents"
-rm -rf "$root/build/ThinkU.app" "$root/build/icon.iconset"
+# Put together next to the old app and swapped in at the end, since that one may be running.
+new="$root/build/new/ThinkU.app"
+out="$new/Contents"
+rm -rf "$root/build/new" "$root/build/icon.iconset"
 mkdir -p "$out/MacOS" "$out/Resources" "$root/build/icon.iconset"
 cp "$bin/ThinkU" "$out/MacOS/ThinkU"
 cp core/target/release/thinku-core "$out/MacOS/thinku-core"
@@ -64,5 +66,8 @@ printf '{"models_dir":"%s"}\n' "$models" > "$out/Resources/defaults.json"
 codesign --force --sign - "$out/MacOS/thinku-core"
 codesign --force --sign - "$out/Resources/ocd/ocd"
 codesign --force --sign - "$out/Resources/rg/rg"
-codesign --force --sign - "$root/build/ThinkU.app"
+codesign --force --sign - "$new"
+rm -rf "$root/build/ThinkU.app"
+mv "$new" "$root/build/ThinkU.app"
+rmdir "$root/build/new"
 echo "Selesai: $root/build/ThinkU.app"

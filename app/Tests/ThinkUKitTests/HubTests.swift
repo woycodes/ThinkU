@@ -114,6 +114,17 @@ private func page(_ request: Int, _ ids: [String], next: String? = nil) throws -
     #expect(ModelFit.suggestion(in: [HubFile(tag: "Q4_K_M", sizeBytes: 90 * gb)], memory: mac) == nil)
 }
 
+@Test func theListShowsTheSuggestedSizeAndTheRange() {
+    let mac = 17_179_869_184 as Int64
+    let files = [("Q2_K", 2), ("Q4_K_M", 5), ("Q8_0", 8)].map { HubFile(tag: $0.0, sizeBytes: Int64($0.1) * gb) }
+    #expect(HubDetail.files(files).preview(memory: mac) == HubPreview(size: 5 * gb, range: 2 * gb...8 * gb))
+    // Nothing runs well, so the smallest is the best there is.
+    let big = [HubFile(tag: "Q8_0", sizeBytes: 90 * gb), HubFile(tag: "Q4_0", sizeBytes: 50 * gb)]
+    #expect(HubDetail.files(big).preview(memory: mac)?.size == 50 * gb)
+    #expect(HubDetail.files([files[1]]).preview(memory: mac) == HubPreview(size: 5 * gb, range: nil))
+    #expect(HubDetail.loading.preview(memory: mac) == nil && HubDetail.files([]).preview(memory: mac) == nil)
+}
+
 @Test func qualityIsExplainedFromTheTag() {
     func quality(_ tag: String) -> String { HubFile(tag: tag, sizeBytes: 1).quality }
     #expect(quality("UD-IQ2_M") == "Kualitas jauh menurun")

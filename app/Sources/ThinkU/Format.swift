@@ -19,6 +19,15 @@ enum Format {
         ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
     }
 
+    /// "2,5–18,8 GB"; the unit is said once when both share it.
+    static func range(_ range: ClosedRange<Int64>) -> String {
+        func parts(_ n: Int64) -> (String, String) {
+            n >= 1_000_000_000 ? (short(Double(n) / 1e9, tenthsBelow: 100), "GB") : (short(Double(n) / 1e6), "MB")
+        }
+        let (low, high) = (parts(range.lowerBound), parts(range.upperBound))
+        return "\(low.0)\(low.1 == high.1 ? "" : " " + low.1)–\(high.0) \(high.1)"
+    }
+
     /// 1.234.567 as "1,2 jt", in Indonesian.
     static func count(_ n: Int64) -> String {
         let (value, unit) = n >= 1_000_000 ? (Double(n) / 1e6, " jt") : n >= 1000 ? (Double(n) / 1e3, " rb") : (Double(n), "")
@@ -30,8 +39,8 @@ enum Format {
         n >= 1_000_000_000 ? short(Double(n) / 1e9) + "B" : short(Double(n) / 1e6) + "M"
     }
 
-    private static func short(_ value: Double) -> String {
-        value.formatted(.number.precision(.fractionLength(0...(value < 10 ? 1 : 0))).locale(Locale(identifier: "id")))
+    private static func short(_ value: Double, tenthsBelow: Double = 10) -> String {
+        value.formatted(.number.precision(.fractionLength(0...(value < tenthsBelow ? 1 : 0))).locale(Locale(identifier: "id")))
     }
 
     static func footer(_ s: Stats) -> String {

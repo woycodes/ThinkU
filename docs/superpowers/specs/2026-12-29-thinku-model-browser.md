@@ -8,6 +8,8 @@
 - Daftar ukuran dari `/api/models/{id}?blobs=true`, ditambah manifest `latest` yang juga dipakai Ollama. Manifest
   itu memberi ukuran bagian gambar, dan alasan kalau model tidak bisa diunduh: berkas terpecah (belum didukung
   Ollama) atau butuh izin pemilik (ThinkU belum punya login Hugging Face).
+- Setiap baris hasil pencarian menampilkan ukuran yang disarankan dan rentang terkecil–terbesar, diambil saat baris
+  terlihat (paling banyak enam sekaligus). `gguf.totalFileSize` dari API tidak dipakai: isinya hanya file pertama.
 - Label ukuran diambil dari nama file. Kalau tidak dikenali atau ganda, nama file lengkap dipakai.
 - Unduhan lewat Ollama dengan nama `hf.co/{id}:{label}`. Beberapa bisa berjalan bersamaan, bisa dibatalkan, dan
   dilanjutkan dari bagian terakhir. Progres dijumlahkan dari semua bagian.

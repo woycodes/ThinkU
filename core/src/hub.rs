@@ -2,7 +2,9 @@
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Search {
@@ -56,11 +58,15 @@ pub struct HubFile {
 pub struct Hub {
     base: String,
     http: reqwest::Client,
+    /// The list asks for the sizes of every model in view; this keeps it from asking all at once.
+    turns: Arc<Semaphore>,
 }
 
 fn explain(e: reqwest::Error) -> String {
     if e.is_connect() || e.is_timeout() {
         "Hugging Face tidak bisa dihubungi. Periksa koneksi internet.".into()
+    } else if e.status().is_some_and(|s| s.as_u16() == 429) {
+        "Terlalu banyak permintaan ke Hugging Face. Coba lagi beberapa menit lagi.".into()
     } else {
         format!("Hugging Face: {e}")
     }
@@ -94,14 +100,16 @@ pub fn label(file: &str) -> Option<String> {
 /// Whether a file is a whole model, and not a helper or a piece of one.
 fn is_model(file: &str) -> bool {
     let name = file.to_lowercase();
-    let helper = ["mmproj", "mtp-", "dflash", "imatrix"].iter().any(|p| name.starts_with(p)) || name.contains("mmproj");
-    name.ends_with(".gguf") && !name.contains('/') && !name.contains("-of-") && !helper
+    let has = |word: &str| name.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == word);
+    // A labelled file with "lora" in its name is a model it was merged into.
+    let helper = ["mmproj", "mtp", "dflash", "imatrix", "engram"].into_iter().any(has) || (has("lora") && label(file).is_none());
+    name.ends_with(".gguf") && !name.contains("-of-") && !helper
 }
 
 impl Hub {
     pub fn new(base: Option<&str>) -> Self {
         let http = reqwest::Client::builder().timeout(Duration::from_secs(30)).connect_timeout(Duration::from_secs(10)).build();
-        Hub { base: base.unwrap_or("https://huggingface.co").into(), http: http.unwrap_or_default() }
+        Hub { base: base.unwrap_or("https://huggingface.co").into(), http: http.unwrap_or_default(), turns: Arc::new(Semaphore::new(6)) }
     }
 
     fn url(&self, path: &str) -> Result<Url, String> {
@@ -150,11 +158,13 @@ impl Hub {
     }
 
     pub async fn files(&self, id: &str) -> Result<Vec<HubFile>, String> {
+        let _turn = self.turns.acquire().await.map_err(|e| e.to_string())?;
         let mut info = self.url(&format!("/api/models/{id}"))?;
         info.set_query(Some("blobs=true"));
         // What Ollama itself will ask for, so it also tells whether the model can be pulled at all.
         let manifest = self.url(&format!("/v2/{id}/manifests/latest"))?;
         let (info, manifest) = tokio::try_join!(self.http.get(info).send(), self.http.get(manifest).send()).map_err(explain)?;
+        let info = info.error_for_status().map_err(explain)?;
         let works = manifest.status().is_success();
         let manifest: Value = manifest.json().await.unwrap_or_default();
         if !works {
@@ -170,16 +180,18 @@ impl Hub {
             all.filter(|l| kind.is_none_or(|k| l["mediaType"].as_str().is_some_and(|m| m.ends_with(k)))).filter_map(|l| l["size"].as_u64()).sum()
         };
         let eyes = layers(Some("projector"));
-        let info: Value = info.error_for_status().map_err(explain)?.json().await.map_err(explain)?;
+        let info: Value = info.json().await.map_err(explain)?;
         let found: Vec<(&str, u64)> = info["siblings"].as_array().into_iter().flatten()
             .filter_map(|f| Some((f["rfilename"].as_str()?, f["size"].as_u64()?)))
             .filter(|(name, _)| is_model(name))
             .collect();
         let labels: Vec<_> = found.iter().map(|(name, _)| label(name)).collect();
-        let mut files: Vec<HubFile> = found.iter().zip(&labels).map(|((name, size), label)| {
+        let mut files: Vec<HubFile> = found.iter().zip(&labels).filter_map(|((name, size), label)| {
             // Two files with one label can only be told apart by their full names, which work as well.
             let unique = label.clone().filter(|_| labels.iter().filter(|l| *l == label).count() == 1);
-            HubFile { tag: unique.unwrap_or_else(|| name.to_string()), size_bytes: size + eyes }
+            // Files in folders have no such name.
+            let tag = unique.or_else(|| (!name.contains('/')).then(|| name.to_string()))?;
+            Some(HubFile { tag, size_bytes: size + eyes })
         }).collect();
         if files.is_empty() {
             files.push(HubFile { tag: "latest".into(), size_bytes: layers(None) });
