@@ -399,7 +399,9 @@ pub async fn run_turn(ctx: &Ctx, chat: &mut Chat, model: &ModelInfo, config: Str
                 if let Some((code, message)) = load_failure(data["error"]["message"].as_str().unwrap_or_default()) {
                     run.interrupt().await;
                     run.flush();
-                    return ctx.fail(&id, code, message);
+                    // Named: the chat may still be on another model than the one the user has in mind.
+                    let named = format!("Model {}", model.name.trim_start_matches("hf.co/"));
+                    return ctx.fail(&id, code, message.replacen("Model ini", &named, 1));
                 }
             }
             "session.step.failed" => failure = data["error"]["message"].as_str().unwrap_or_default().to_string(),

@@ -323,7 +323,7 @@ async fn a_model_that_cannot_load_is_reported_at_once() {
     let failed = a.until("error").await;
     assert!(asked.elapsed() < std::time::Duration::from_secs(8), "{:?}", asked.elapsed());
     let message = failed["message"].as_str().unwrap();
-    assert!(failed["chat_id"] == id.as_str() && message.contains("tidak lengkap") && message.contains("per_layer_token_embd"), "{message}");
+    assert!(failed["chat_id"] == id.as_str() && message.starts_with("Model m tidak bisa") && message.contains("tidak lengkap") && message.contains("per_layer_token_embd"), "{message}");
     let tries = requests(&s).await.len();
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     assert_eq!(requests(&s).await.len(), tries, "mesin masih mencoba lagi");
