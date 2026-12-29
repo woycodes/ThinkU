@@ -133,3 +133,15 @@ private func page(_ request: Int, _ ids: [String], next: String? = nil) throws -
     #expect(quality("BF16") == "Asli, tanpa kompresi")
     #expect(quality("latest") == "")
 }
+
+// Ollama skips a small file it already has, so the bytes never reach the listed total.
+@Test @MainActor func checkingTheFileIsSaidEvenWhenTheBytesStopShort() throws {
+    let s = state()
+    s.download("a", size: 21_388_698_551)
+    s.apply(try event(#"{"type":"pull_progress","name":"a","status":"pulling b6a6","completed":21388697990,"total":21388698551}"#))
+    #expect(s.pulls[0].stage == nil)
+    s.apply(try event(#"{"type":"pull_progress","name":"a","status":"verifying sha256 digest","completed":21388697990,"total":21388698551}"#))
+    #expect(s.pulls[0].stage == .checking)
+    s.apply(try event(#"{"type":"pull_progress","name":"a","status":"writing manifest","completed":21388697990,"total":21388698551}"#))
+    #expect(s.pulls[0].stage == .finishing)
+}

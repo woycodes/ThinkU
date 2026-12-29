@@ -271,8 +271,9 @@ public final class AppState {
             models = list
             if errorBanner?.code == "ollama_down" { errorBanner = nil }
             if !list.contains(where: { $0.name == selectedModel }) { selectedModel = list.first?.name }
-        case .pullProgress(let name, let completed, let total):
+        case .pullProgress(let name, let status, let completed, let total):
             guard let i = pulls.firstIndex(where: { $0.name == name }) else { return }
+            pulls[i].status = status
             pulls[i].completed = completed
             pulls[i].total = total
         case .pullDone(let name, let outcome, let message):

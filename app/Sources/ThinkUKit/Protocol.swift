@@ -214,7 +214,7 @@ public enum DeltaKind: String, Decodable, Sendable { case text, thinking }
 
 public enum CoreEvent: Sendable {
     case models([ModelInfo])
-    case pullProgress(name: String, completed: Int64, total: Int64)
+    case pullProgress(name: String, status: String, completed: Int64, total: Int64)
     case pullDone(name: String, outcome: String, message: String)
     case hub(request: Int, models: [HubModel], next: String?, error: String?)
     case hubFiles(id: String, files: [HubFile], error: String?)
@@ -264,7 +264,7 @@ public enum CoreEvent: Sendable {
         case "stats": return .stats(chatId: try need(e.chatId), try need(e.stats))
         case "server":
             return .server(ServerInfo(status: try need(e.status), version: try need(e.version), log: try need(e.log), settings: try need(e.settings)))
-        case "pull_progress": return .pullProgress(name: try need(e.name), completed: try need(e.completed), total: try need(e.total))
+        case "pull_progress": return .pullProgress(name: try need(e.name), status: try need(e.status), completed: try need(e.completed), total: try need(e.total))
         case "pull_done": return .pullDone(name: try need(e.name), outcome: try need(e.outcome), message: try need(e.message))
         case "hub":
             return .hub(request: try need(e.request), models: try decoder.decode(Models<HubModel>.self, from: data).models, next: e.next, error: e.error)

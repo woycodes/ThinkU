@@ -115,8 +115,19 @@ public struct Pull: Equatable, Sendable, Identifiable {
     public let name: String
     public var completed: Int64 = 0
     public var total: Int64 = 0
+    /// What Ollama says it is doing.
+    public var status = ""
     /// Why it ended early.
     public var failure: String?
     public var id: String { name }
     public var fraction: Double? { total > 0 ? min(1, Double(completed) / Double(total)) : nil }
+
+    public enum Stage: Sendable, Equatable { case checking, finishing }
+
+    /// The work left after the last byte; on a slow disk it takes minutes.
+    public var stage: Stage? {
+        if status.hasPrefix("verifying") { return .checking }
+        if ["writing", "removing", "success"].contains(where: status.hasPrefix) { return .finishing }
+        return nil
+    }
 }

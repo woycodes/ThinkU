@@ -90,16 +90,19 @@ private struct PullRow: View {
             if let failure = pull.failure {
                 Text(failure).font(.caption).foregroundStyle(Theme.warning).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             } else {
-                ProgressView(value: pull.completed > 0 ? pull.fraction : nil).progressViewStyle(.linear).tint(Theme.ink)
+                ProgressView(value: pull.completed > 0 && pull.stage == nil ? pull.fraction : nil).progressViewStyle(.linear).tint(Theme.ink)
                     .accessibilityLabel("Unduhan \(pull.name)")
             }
         }
     }
 
     private var progress: String {
+        switch pull.stage {
+        case .checking: return "Unduhan selesai. Memeriksa berkas, bisa beberapa menit…"
+        case .finishing: return "Menyelesaikan…"
+        case nil: break
+        }
         guard pull.completed > 0, let fraction = pull.fraction else { return "Menyiapkan…" }
-        // Checking the file takes a while after the last byte.
-        if fraction >= 1 { return "Memeriksa berkas…" }
         return "\(Format.file(pull.completed)) dari \(Format.file(pull.total)) · \(Int(fraction * 100))%"
     }
 }

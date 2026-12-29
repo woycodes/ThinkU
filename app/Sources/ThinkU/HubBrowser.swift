@@ -215,7 +215,7 @@ private struct HubSizes: View {
                 if state.isInstalled(name) {
                     Label("Terpasang", systemImage: "checkmark").small().foregroundStyle(Theme.muted)
                 } else if let pull, pull.failure == nil {
-                    Button { state.cancelDownload(name) } label: { Text(pull.completed > 0 ? "\(Int((pull.fraction ?? 0) * 100))% · Batal" : "Batal").monospacedDigit().small() }
+                    Button { state.cancelDownload(name) } label: { Text(pull.stage != nil ? "Memeriksa… · Batal" : pull.completed > 0 ? "\(Int((pull.fraction ?? 0) * 100))% · Batal" : "Batal").monospacedDigit().small() }
                         .buttonStyle(Ghost(filled: true, radius: 8))
                 } else if isBest {
                     Button { state.download(name, size: file.sizeBytes) } label: { Text("Unduh").small() }.buttonStyle(Solid())
